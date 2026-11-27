@@ -629,7 +629,11 @@ def format_whatsapp_signal(res):
         if tp.get("entry_range"):
             lines.append(f"Entry Zone: ₹{tp['entry_range'][0]:,.2f} – ₹{tp['entry_range'][1]:,.2f} (LTP ₹{tp['entry_ref']:,.2f})")
             lines.append(f"Stop Loss: ₹{tp['stop_loss']:,.2f}")
-            lines.append(f"Target: ₹{tp['target']:,.2f}")
+            parts = build_10pt_parts(tp["entry_ref"], tp["target"])
+            if parts:
+                parts_txt = " | ".join(f"₹{p:,.2f}" for p in parts)
+                lines.append(f"10-Pt Parts: {parts_txt}")
+            lines.append(f"Final Target: ₹{tp['target']:,.2f}")
         else:
             lines.append(f"Spot Entry: {tp['spot_entry']:,.2f}")
             lines.append(f"Spot Stop Loss: {tp['spot_stop_loss']:,.2f}")
@@ -762,27 +766,104 @@ def format_whatsapp_paper_exit(closed_tr):
     return "\n".join(lines)
 
 
-def monitor_open_paper_trade(oc_data, now_ist, cfg, ledger_path=LEDGER_PATH):
-    """Check if any OPEN paper option trade hit live Option Premium SL, Target, or 15:15 flat-by."""
-    ledger = load_ledger(ledger_path)
-    open_t = next((t for t in reversed(ledger.get("trades") or []) if t.get("status") == "OPEN"), None)
-    if not open_t or not oc_data.get("available"):
-        return None, None
+def build_10pt_parts(entry_price, target_price, step_pts=10.0):
+    """Return intermediate +10 pt option target price levels strictly below final target."""
+    entry = float(entry_price)
+    tgt = float(target_price)
+    step = float(step_pts) if float(step_pts) > 0 else 10.0
+    parts = []
+    lvl = round(entry + step, 2)
+    while lvl < tgt - 0.01:
+        parts.append(lvl)
+        lvl = round(lvl + step, 2)
+    return parts
 
+
+def format_whatsapp_paper_milestone(m_info):
+    tr = m_info["trade"]
+    _, opt_label = _ce_pe_badge(tr["direction"])
+    m_pts = int(m_info["milestone_pts"])
+    parts_lbl = ", ".join(f"+{p}" for p in (m_info.get("parts_crossed") or [m_pts]))
+    lines = [
+        f"✅📈 *PART {m_info['part_index']} HIT ({parts_lbl} pts) — {opt_label}*",
+        f"Time: {_fmt_ist_human(m_info['time_ist'])}",
+        "",
+        f"Option Type: *{opt_label}*",
+        f"Contract: *{tr['contract']}*",
+        f"Entry Premium: ₹{tr['entry_price']:,.2f}",
+        f"Milestone Level: *₹{m_info['milestone_price']:,.2f}* (+{m_pts} pts)",
+        f"Current LTP: *₹{m_info['current_ltp']:,.2f}* (+₹{m_info['pts_gain']:.2f} | P&L: +₹{m_info['unrealized_pnl_inr']:,.2f})",
+        f"Stop Loss: ₹{tr['stop_loss']:,.2f} | Final Target: ₹{tr['target']:,.2f}",
+        "",
+        f"Action: Book partial profit or trail SL toward Entry ₹{tr['entry_price']:,.2f}.",
+    ]
+    return "\n".join(lines)
+
+
+def _extract_open_contract_ltp(open_t, oc_data):
+    """Look up current live LTP for an OPEN paper contract from oc_data."""
+    if not open_t or not oc_data.get("available"):
+        return None
     parts = str(open_t.get("contract") or "").split()
     if len(parts) < 2:
-        return None, None
+        return None
     opt_type = parts[-1].upper()
     try:
         strike = int(float(parts[-2]))
     except ValueError:
-        return None, None
-
+        return None
     contract = (oc_data.get("contracts") or {}).get(f"{strike}_{opt_type}")
     if not contract or contract.get("ltp") is None:
-        return None, None
+        return None
+    return float(contract["ltp"])
 
-    cur_ltp = float(contract["ltp"])
+
+def check_paper_option_milestones(oc_data, now_ist, step_pts=10.0, ledger_path=LEDGER_PATH):
+    """Detect newly hit +10 pt milestone parts on an OPEN paper option trade without duplicates."""
+    ledger = load_ledger(ledger_path)
+    open_t = next((t for t in reversed(ledger.get("trades") or []) if t.get("status") == "OPEN"), None)
+    cur_ltp = _extract_open_contract_ltp(open_t, oc_data)
+    if cur_ltp is None or cur_ltp >= float(open_t["target"]):
+        return None
+
+    entry = float(open_t["entry_price"])
+    pts_gain = round(cur_ltp - entry, 2)
+    step = max(1, int(round(float(step_pts))))
+    if pts_gain < step:
+        return None
+
+    reached = (int(pts_gain // step)) * step
+    last_notified = int(open_t.get("last_milestone_pts", 0) or 0)
+    if reached <= last_notified:
+        return None
+
+    crossed = list(range(last_notified + step, reached + 1, step))
+    open_t["last_milestone_pts"] = reached
+    open_t["milestones_hit"] = sorted(set(list(open_t.get("milestones_hit") or []) + crossed))
+    write_json(ledger_path, ledger)
+
+    qty = int(open_t.get("qty") or (int(open_t.get("lots", 1)) * int(open_t.get("lot_size", 65))))
+    return {
+        "trade": dict(open_t),
+        "current_ltp": round(cur_ltp, 2),
+        "time_ist": now_ist.strftime("%Y-%m-%d %H:%M"),
+        "pts_gain": pts_gain,
+        "milestone_pts": reached,
+        "part_index": reached // step,
+        "milestone_price": round(entry + reached, 2),
+        "parts_crossed": crossed,
+        "step_pts": step,
+        "unrealized_pnl_inr": round(pts_gain * qty, 2),
+    }
+
+
+def monitor_open_paper_trade(oc_data, now_ist, cfg, ledger_path=LEDGER_PATH):
+    """Check if any OPEN paper option trade hit live Option Premium SL, Target, or 15:15 flat-by."""
+    ledger = load_ledger(ledger_path)
+    open_t = next((t for t in reversed(ledger.get("trades") or []) if t.get("status") == "OPEN"), None)
+    cur_ltp = _extract_open_contract_ltp(open_t, oc_data)
+    if cur_ltp is None:
+        return None, None
     hhmm = now_ist.strftime("%H:%M")
     time_str = now_ist.strftime("%Y-%m-%d %H:%M")
     reason = None
@@ -1067,14 +1148,23 @@ def main(argv=None):
             risk_free_rate=float(cfg.get("risk_free_rate", 0.065)),
         )
         closed_tr, cur_ltp = (None, None)
+        milestone_hit = None
         closed_spot, spot_open = (None, False)
         if args.auto_paper:
             closed_tr, cur_ltp = monitor_open_paper_trade(oc_data, now_ist, cfg)
+            if not closed_tr and cur_ltp is not None:
+                milestone_hit = check_paper_option_milestones(
+                    oc_data,
+                    now_ist,
+                    step_pts=float(cfg.get("milestone_step_pts", 10.0)),
+                )
             if not closed_tr and cur_ltp is None:
                 closed_spot, spot_open = monitor_spot_watch(bundle, now_ist, cfg)
         res = evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=args.allow_closed)
         if closed_tr:
             res["auto_paper_exit"] = closed_tr
+        if milestone_hit:
+            res["auto_paper_milestone"] = milestone_hit
         if closed_spot:
             res["auto_spot_exit"] = closed_spot
         if args.auto_paper and not closed_tr and cur_ltp is None and not closed_spot and not spot_open and res["signal"] in ("BUY CALL", "BUY PUT"):
@@ -1127,6 +1217,9 @@ def main(argv=None):
             if closed_tr:
                 wp_res = send_whatsapp(format_whatsapp_paper_exit(closed_tr))
                 res["whatsapp_status"] = wp_res
+            elif milestone_hit:
+                wp_res = send_whatsapp(format_whatsapp_paper_milestone(milestone_hit))
+                res["whatsapp_status"] = wp_res
             elif closed_spot:
                 wp_res = send_whatsapp(format_whatsapp_bt_exit(closed_spot, lot_size=int(cfg.get("lot_size", 65))))
                 res["whatsapp_status"] = wp_res
@@ -1139,6 +1232,11 @@ def main(argv=None):
             print(format_report(res, cfg))
             if closed_tr:
                 print(f"Auto-Paper EXIT ({closed_tr['exit_reason']}): {closed_tr['contract']} @ ₹{closed_tr['exit_price']}")
+            if milestone_hit:
+                print(
+                    f"Auto-Paper PART {milestone_hit['part_index']} HIT (+{milestone_hit['milestone_pts']} pts): "
+                    f"{milestone_hit['trade']['contract']} @ ₹{milestone_hit['current_ltp']}"
+                )
             if closed_spot:
                 print(f"Auto-Spot EXIT ({closed_spot['exit_reason']}): {closed_spot['contract']} @ Spot {closed_spot['spot_exit']}")
             if res.get("auto_paper_entry"):

@@ -273,6 +273,53 @@ class TestSignalPaperAndLimits(unittest.TestCase):
             self.assertIn("STOP LOSS HIT", msg)
             self.assertIn("CE (CALL)", msg)
 
+    def test_check_paper_option_milestones_every_10_pts(self):
+        with tempfile.TemporaryDirectory() as td:
+            led_path = os.path.join(td, "paper_ledger.json")
+            cfg = dict(nse_core.DEFAULT_CONFIG)
+            cfg.update({"max_loss_per_trade_inr": 1000, "target_per_trade_inr": 3000, "daily_profit_target_inr": 3000, "lot_size": 65})
+            paper.enter_paper_trade(
+                "NIFTY 01DEC26 25650 PE", "PUT", 144.60, 130.82, 190.75,
+                lots=1, lot_size=65, date_str="2026-11-27", time_ist="2026-11-27 14:54",
+                ledger_path=led_path, config=cfg,
+            )
+            now_ist = datetime.datetime(2026, 11, 27, 15, 0)
+            self.assertEqual(nifty_options.build_10pt_parts(144.60, 190.75), [154.60, 164.60, 174.60, 184.60])
+
+            # +5 pts -> below 10-pt part
+            self.assertIsNone(nifty_options.check_paper_option_milestones(
+                {"available": True, "contracts": {"25650_PE": {"ltp": 149.60}}}, now_ist, ledger_path=led_path
+            ))
+
+            # +11 pts -> hits Part 1 (+10 pts) once
+            m1 = nifty_options.check_paper_option_milestones(
+                {"available": True, "contracts": {"25650_PE": {"ltp": 155.60}}}, now_ist, ledger_path=led_path
+            )
+            self.assertIsNotNone(m1)
+            self.assertEqual(m1["milestone_pts"], 10)
+            self.assertEqual(m1["part_index"], 1)
+            msg1 = nifty_options.format_whatsapp_paper_milestone(m1)
+            self.assertIn("PART 1 HIT", msg1)
+            self.assertIn("154.60", msg1)
+
+            # Repeat at +12 pts -> no duplicate alert
+            self.assertIsNone(nifty_options.check_paper_option_milestones(
+                {"available": True, "contracts": {"25650_PE": {"ltp": 156.60}}}, now_ist, ledger_path=led_path
+            ))
+
+            # +23 pts -> hits Part 2 (+20 pts)
+            m2 = nifty_options.check_paper_option_milestones(
+                {"available": True, "contracts": {"25650_PE": {"ltp": 167.60}}}, now_ist, ledger_path=led_path
+            )
+            self.assertIsNotNone(m2)
+            self.assertEqual(m2["milestone_pts"], 20)
+            self.assertEqual(m2["parts_crossed"], [20])
+
+            # Final target hit (>=190.75) -> handled by exit, not partial milestone
+            self.assertIsNone(nifty_options.check_paper_option_milestones(
+                {"available": True, "contracts": {"25650_PE": {"ltp": 191.00}}}, now_ist, ledger_path=led_path
+            ))
+
 
 if __name__ == "__main__":
     unittest.main()

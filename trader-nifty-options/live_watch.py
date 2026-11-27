@@ -27,10 +27,12 @@ if HERE not in sys.path:
 from market_data import MarketDataError, load_nifty_bundle
 from nifty_options import (
     can_enter_spot_watch,
+    check_paper_option_milestones,
     enter_spot_watch,
     evaluate_signal,
     format_whatsapp_bt_exit,
     format_whatsapp_paper_exit,
+    format_whatsapp_paper_milestone,
     format_whatsapp_signal,
     monitor_open_paper_trade,
     monitor_spot_watch,
@@ -85,8 +87,15 @@ def run_tick(cfg, dry_run=False, send_morning=False):
         if not dry_run:
             send_whatsapp(msg)
 
-    # 1. Monitor any open position for SL, Target, or 15:15 EOD exit
+    # 1. Monitor any open position for SL, Target, 10-pt partial milestones, or 15:15 EOD exit
     closed_tr, cur_ltp = monitor_open_paper_trade(oc_data, now_ist, cfg)
+    milestone_hit = None
+    if not closed_tr and cur_ltp is not None:
+        milestone_hit = check_paper_option_milestones(
+            oc_data,
+            now_ist,
+            step_pts=float(cfg.get("milestone_step_pts", 10.0)),
+        )
     closed_spot, spot_open = (None, False)
     if not closed_tr and cur_ltp is None:
         closed_spot, spot_open = monitor_spot_watch(bundle, now_ist, cfg)
@@ -95,6 +104,13 @@ def run_tick(cfg, dry_run=False, send_morning=False):
         print(f"[{hhmm} IST] Option EXIT ({closed_tr['exit_reason']}): {closed_tr['contract']} @ ₹{closed_tr['exit_price']}")
         if not dry_run:
             send_whatsapp(format_whatsapp_paper_exit(closed_tr))
+    elif milestone_hit:
+        print(
+            f"[{hhmm} IST] Option PART {milestone_hit['part_index']} HIT (+{milestone_hit['milestone_pts']} pts): "
+            f"{milestone_hit['trade']['contract']} @ ₹{milestone_hit['current_ltp']}"
+        )
+        if not dry_run:
+            send_whatsapp(format_whatsapp_paper_milestone(milestone_hit))
     elif closed_spot:
         print(f"[{hhmm} IST] Spot EXIT ({closed_spot['exit_reason']}): {closed_spot['contract']} @ {closed_spot['spot_exit']}")
         if not dry_run:
