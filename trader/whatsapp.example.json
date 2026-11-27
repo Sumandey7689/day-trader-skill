@@ -1,0 +1,5 @@
+{
+  "api_url": "https://wprecharge.online/api/messages/send",
+  "api_key": "YOUR_WP_API_KEY",
+  "recipient": "91XXXXXXXXXX"
+}

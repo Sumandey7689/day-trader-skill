@@ -41,6 +41,15 @@ import os
 import re
 import sys
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+IST_OFFSET = datetime.timedelta(hours=5, minutes=30)
+MARKET = "NSE"
+CURRENCY = "INR"
+
 ALPACA_FIELDS = ("symbol", "side", "qty", "notional", "type", "time_in_force", "limit_price",
                  "stop_price", "trail_price", "trail_percent", "extended_hours", "client_order_id",
                  "order_class", "take_profit_limit_price", "stop_loss_stop_price",
@@ -59,7 +68,7 @@ class TicketError(Exception):
     pass
 
 
-# ---------------------------------------------------------------- time (New York, no tz files)
+# ---------------------------------------------------------------- time
 
 def _nth_sunday(year, month, n):
     d = datetime.date(year, month, 1)
@@ -68,21 +77,22 @@ def _nth_sunday(year, month, n):
 
 
 def eastern_offset(utc):
-    """Hours from UTC for New York: -4 in daylight time, -5 otherwise.
-    DST runs from 2:00 a.m. on the second Sunday of March to 2:00 a.m. on the
-    first Sunday of November (US rule since 2007)."""
     y = utc.year
-    start = datetime.datetime.combine(_nth_sunday(y, 3, 2), datetime.time(7, 0))   # 2:00 EST
-    end = datetime.datetime.combine(_nth_sunday(y, 11, 1), datetime.time(6, 0))    # 2:00 EDT
+    start = datetime.datetime.combine(_nth_sunday(y, 3, 2), datetime.time(7, 0))
+    end = datetime.datetime.combine(_nth_sunday(y, 11, 1), datetime.time(6, 0))
     naive = utc.replace(tzinfo=None)
     return -4 if start <= naive < end else -5
 
 
 def to_eastern(utc):
+    if MARKET == "NSE":
+        return utc.replace(tzinfo=None) + IST_OFFSET
     return utc.replace(tzinfo=None) + datetime.timedelta(hours=eastern_offset(utc))
 
 
 def eastern_to_utc(local):
+    if MARKET == "NSE":
+        return local.replace(tzinfo=None) - IST_OFFSET
     for off in (-4, -5):
         utc = local - datetime.timedelta(hours=off)
         if eastern_offset(utc) == off:
@@ -91,21 +101,21 @@ def eastern_to_utc(local):
 
 
 def parse_now(text):
-    """ISO time -> naive UTC. A time without an offset is taken as New York time."""
     if not text:
         return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
     t = text.strip().replace("Z", "+00:00")
     try:
         dt = datetime.datetime.fromisoformat(t)
     except ValueError:
-        raise TicketError("--now wants a time like \"2026-10-19 10:15\" (New York) or ...Z (UTC)")
+        raise TicketError("--now wants a time like \"2026-11-26 10:15\" (IST) or ...Z (UTC)")
     if dt.tzinfo is None:
         return eastern_to_utc(dt)
     return (dt - dt.utcoffset()).replace(tzinfo=None)
 
 
 def ny_iso(now_utc):
-    """naive UTC -> "2026-10-19T10:15:00-04:00" (New York wall clock with its offset)."""
+    if MARKET == "NSE":
+        return "%s+05:30" % to_eastern(now_utc).replace(microsecond=0).isoformat()
     off = eastern_offset(now_utc)
     return "%s%+03d:00" % (to_eastern(now_utc).replace(microsecond=0).isoformat(), off)
 
@@ -136,14 +146,12 @@ def write_json(path, data):
 
 
 def rec_day(rec):
-    """The trading day a decision belongs to: its "date" (the day it was made under), else the day of "at"."""
     return str(rec.get("date") or str(rec.get("at", ""))[:10])
 
 
 # ---------------------------------------------------------------- the order
 
 def fingerprint(order):
-    """Same function as trader-risk/check.py: identifies the exact order."""
     core = {k: order[k] for k in ALPACA_FIELDS if k in order and order[k] is not None}
     blob = json.dumps(core, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
@@ -166,9 +174,6 @@ def _f(x):
 
 
 def tool_input(order):
-    """The exact arguments for place_stock_order: Alpaca's parameter names,
-    numbers as strings (its signature types qty, notional and prices as str).
-    "why" and "plan" are ours and are never sent."""
     out = {}
     for k in ALPACA_FIELDS:
         if k in order and order[k] is not None:
@@ -179,7 +184,8 @@ def tool_input(order):
 def _money(v):
     f = float(v)
     s = "{:,.2f}".format(f)
-    return "$" + (s[:-3] if s.endswith(".00") else s)
+    csym = "₹" if CURRENCY == "INR" else "$"
+    return csym + (s[:-3] if s.endswith(".00") else s)
 
 
 def _p(v):
@@ -396,9 +402,9 @@ def apply_fill(portfolio_path, cfg, symbol, side, qty, price, date):
     cost-basis lot per buy (oldest lots are relieved first on a sell)."""
     pf = read_json(portfolio_path, "portfolio", required=False)
     if pf is None:
-        budget = cfg.get("budget")
+        budget = cfg.get("budget_inr") if cfg.get("budget_inr") is not None else cfg.get("budget")
         if not budget:
-            raise TicketError("no %s yet and no budget in the config to start it from" % portfolio_path)
+            raise TicketError("no %s yet and no budget_inr in the config to start it from" % portfolio_path)
         pf = {"cash": float(budget), "positions": []}
     symbol = symbol.upper()
     qty, price = float(qty), float(price)

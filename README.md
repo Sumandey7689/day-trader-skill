@@ -1,216 +1,202 @@
-# The Day Trader skill
+# NIFTY 50 Intraday Options & NSE Trading Skills (Antigravity)
 
-11 Claude skills for day trading: scan thousands of charts, track breaking news, time every entry and exit, and replay every outcome before you risk a dollar.
+> Adapted for the **Indian National Stock Exchange (NSE)** in **IST (`Asia/Kolkata`, UTC+05:30)** from [jakeschincariol/day-trader-skill](https://github.com/jakeschincariol/day-trader-skill).  
+> **Educational and paper-trading tooling only — not financial advice.** Never fabricates option premiums, OI, IV, or Greeks, and never auto-executes real brokerage orders.
 
-Free, MIT, no signup, no API key. The tools are plain Python that read free
-public data: Yahoo Finance charts, Nasdaq Trader's symbol lists, SEC EDGAR
-and the House Clerk.
+---
 
-One scans thousands of charts for setups. Another tracks breaking news on
-every stock you watch. One watches a setup bar by bar and tells you the moment
-to get in, and another sets your stop and your target before you do. And the
-craziest one is the Time Machine: before you risk a dollar, it replays the
-rest of the session 10,000 times from the stock's own recent bars, plus every
-past day the same setup fired, and tells you the honest odds.
+## 1. Key NSE & NIFTY 50 Capabilities
 
-And no trade goes through until you say yes. Nothing in this pack can place
-an order on its own. Paper trading is the default.
+- **Core NIFTY 50 Options Engine (`trader-nifty-options`)**:
+  - **IST Clock & NSE Calendar**: Enforces **09:15 AM – 03:30 PM IST** market hours, intraday entry guard (`09:30 – 15:00 IST`), flat-by `15:15 IST`, NSE 2026–2027 trading holidays, and **Tuesday** weekly/monthly NIFTY expiries (with prior-trading-day holiday shifts).
+  - **Multi-Timeframe Analysis (`5m`, `15m`, `1h`)**: Aligns `1h` and `15m` higher-timeframe (HTF) structure with `5m` execution triggers.
+  - **Smart Money Concepts (SMC)**: Detects fractal Swing Highs/Lows, **BOS** (Break of Structure), **CHOCH** (Change of Character), **Order Blocks** (`BULLISH_OB` / `BEARISH_OB`), **Fair Value Gaps** (`FVG`), and **Liquidity Sweeps**.
+  - **Technical Indicators**: `EMA 5`, `EMA 26`, `EMA 20/50`, Wilder `RSI (14)`, `ATR (14)`, intraday `VWAP` (automatically using `NIFTYBEES.NS` as a real-volume proxy when `^NSEI` reports zero index volume), Volume surge ratio, and Support/Resistance (`PDH`, `PDL`, `PDC`, Floor Pivots, Swing clusters).
+  - **Option Chain & Greeks**: Analyzes **OI**, **PCR (OI & Volume)**, **Max Pain**, **IV**, and **Black-Scholes-Merton Greeks (`Delta`, `Gamma`, `Theta`, `Vega`)** when supplied with a reliable feed (`--option-chain <file.json|csv>` or `DHAN_CLIENT_ID` + `DHAN_ACCESS_TOKEN`). If unavailable, reports `OPTION CHAIN: UNAVAILABLE` cleanly without inventing numbers.
+  - **Actionable Signals (`BUY CALL`, `BUY PUT`, `HOLD`)**: Automatically emits `HOLD` on HTF/LTF conflicts, unclear structure, blocked `1:3` R:R paths, daily target/trade limits reached, or closed-market conditions.
+  - **Complete Trade Plan**: Contract symbol, strike (`50`-pt steps), Tuesday expiry, entry range, stop loss, target (**minimum `1:3` risk-to-reward**), estimated profit, max planned loss, and position size in **INR (`₹`)** sized to **65-unit NIFTY lots**.
+  - **Risk Guardrails**: Configurable daily profit target (default **`₹1,000`**), max **`2` trades/day**, **`paper: true`**, and **`allow_live_execution: false`**.
 
-> **Looking for the original Trader skill?** Copy an investor's 13F, the
-> stock screener, tax lots and rebalancing live in
-> [github.com/Jakeschincariol/trader-skill](https://github.com/Jakeschincariol/trader-skill).
-> This repo is its day-trading sequel: the Trader skill v2.
+---
 
-## Install
+## 2. Installed Skills Inventory
 
-Paste this into Claude:
+All **12** skills are present in the repository root and synchronized to both Antigravity discovery paths:
+- **Workspace skills**: `e:\nifty\.agents\skills\`
+- **Global skills**: `C:\Users\User\.gemini\config\skills\`
 
+| Skill Folder | Role in NSE / NIFTY 50 Workflow | Market / Status |
+| :--- | :--- | :--- |
+| `trader-nifty-options` | **NEW** — NIFTY 50 multi-TF SMC, EMA/VWAP/RSI/S&R, Option Chain/Greeks, `1:3` R:R paper trader & 60-day backtest | NSE / IST / INR |
+| `trader-alerts` | NSE market clock (`09:15–15:30 IST`), `^NSEI` / `.NS` Yahoo quotes, technical price alerts | NSE / IST / INR |
+| `trader-scanner` | Builds NIFTY 50 & constituent `.NS` universe (`^NSEI`, `NIFTYBEES.NS`, 49 stocks), daily setups & `09:15–09:30` IST ORB scan | NSE / IST / INR |
+| `trader-news` | NSE & NIFTY 50 news/catalyst lookup with IST timestamps & session moves | NSE / IST / INR |
+| `trader-entry` | Bar-by-bar 5-minute IST entry timing & `trader/watchlist.json` status monitor | NSE / IST / INR |
+| `trader-exit` | Pre-trade `3.0R` stop/target planner with `15:15 IST` flat-by rule | NSE / IST / INR |
+| `trader-timemachine` | 10,000-path intraday 5m replay simulator (normalizes Yahoo NSE 5m sessions) | NSE / IST / INR |
+| `trader-budget` | INR position sizing against `max_loss_per_trade_inr`, `max_position_pct`, & cash buffer | NSE / IST / INR |
+| `trader-risk` | Pre-order gatekeeper enforcing `min_reward_risk: 3.0`, max `2` trades/day, `09:30–15:00` IST window | NSE / IST / INR |
+| `trader-broker` | Paper-only ticket formatter (`allow_live_execution: false` lock) | Paper / Safe |
+| `trader-analyst` | US SEC EDGAR earnings XBRL reader (for US-listed Indian ADRs e.g. `INFY`, `WIT`, `HDB`, `IBN`) | US SEC EDGAR note |
+| `trader-pelosi` | US House Clerk STOCK Act disclosure watcher (US macro context only) | US-only note |
+
+---
+
+## 3. Configuration (`trader/config.json`)
+
+Default settings live in [`trader/config.json`](trader/config.json) (and [`trader-budget/config.example.json`](trader-budget/config.example.json)):
+
+```json
+{
+  "market": "NSE",
+  "timezone": "Asia/Kolkata",
+  "currency": "INR",
+  "symbol": "^NSEI",
+  "volume_proxy_symbol": "NIFTYBEES.NS",
+  "vix_symbol": "^INDIAVIX",
+  "lot_size": 65,
+  "strike_step": 50,
+  "budget_inr": 100000,
+  "max_loss_per_trade_inr": 500,
+  "max_daily_loss_inr": 1000,
+  "daily_profit_target_inr": 1000,
+  "max_trades_per_day": 2,
+  "min_reward_risk": 3.0,
+  "no_entries_before": "09:30",
+  "no_entries_after": "15:00",
+  "flat_by": "15:15",
+  "paper": true,
+  "allow_live_execution": false
+}
 ```
-https://github.com/Jakeschincariol/day-trader-skill
 
-install skill
-```
+- **Adjusting daily profit target or lots**: Edit `daily_profit_target_inr` (e.g. `1000` -> `2000`) or `lot_size` (`65`) in `trader/config.json`, or pass `--daily-target 2000` to `nifty_options.py analyze`.
+- **Optional broker Option Chain feed**: Set environment variables `DHAN_CLIENT_ID` and `DHAN_ACCESS_TOKEN`, or pass `--option-chain <path.json|csv>` (supports NSE `records.data` JSON, normalized JSON as in `tests/fixtures/nifty_option_chain_sample.json`, or CSV).
 
-Or as a plugin, in Claude Code:
+---
 
-```
-/plugin marketplace add Jakeschincariol/day-trader-skill
-/plugin install day-trader-skill@day-trader-skill
-```
+## 4. Data Sources & No-Fabrication Guarantee
 
-Claude Code namespaces plugin skills, so installed as a plugin they show up as
-`/day-trader-skill:trader-scanner` and so on. Copy the folders instead if you want
-plain `/trader-scanner`:
+Every report explicitly displays:
+1. **Data Source** (e.g., `Yahoo Finance (^NSEI spot, NIFTYBEES.NS volume proxy, ^INDIAVIX)` or supplied option-chain file).
+2. **Data Feed Status** (`DELAYED / UNOFFICIAL` vs `OFFLINE TEST FIXTURE` vs authenticated broker feed).
+3. **Quote Timestamp in IST**.
 
+Because `https://www.nseindia.com` blocks automated headless requests (`403`/`404`) and Yahoo Finance returns `0` volume on `^NSEI` and no index option chain, the skill:
+- Uses `NIFTYBEES.NS` intraday volume as a documented **ETF VWAP/Volume proxy** for NIFTY 50 participation.
+- Never invents missing option premiums, OI, IV, or Greeks. Without a supplied/authenticated chain, it prints `OPTION CHAIN: UNAVAILABLE` and keeps spot-based levels transparent.
+
+---
+
+## 5. Setup, Dependencies & Running Tests
+
+### Python Dependencies
+Tested on **Python 3.12.6** (Windows 11, UTF-8 console fix enabled in all CLI scripts):
 ```bash
-git clone https://github.com/Jakeschincariol/day-trader-skill.git
-cp -r day-trader-skill/trader-* ~/.claude/skills/
+pip install yfinance pandas numpy scipy requests
 ```
 
-Project-local instead of global: copy the same folders into your repo's
-`.claude/skills/`. No Claude Code at all? Paste any single `SKILL.md` at the
-top of a chat and it runs as a mode. You lose the Python tools, but the method
-works.
-
-The tools need Python 3.8 or newer. Nothing to pip install. The SEC tools
-(news filings, the analyst) ask you to identify yourself: put your name and
-email in `trader/config.json` (`"sec_user_agent": "Your Name you@example.com"`)
-or in the `SEC_USER_AGENT` environment variable.
-
-## The eleven
-
-| command | job | what it does |
-| --- | --- | --- |
-| `/trader-scanner` | Chart Scanner | Scans thousands of charts for setups: opening-range breakouts, flags, oversold bounces. |
-| `/trader-news` | News Monitor | Tracks breaking news on every stock you watch and flags what moves it. |
-| `/trader-entry` | Entry Timer | Watches a setup bar by bar and tells you the moment to get in. |
-| `/trader-exit` | Exit Planner | Sets your stop and your target before you enter, so you know when to get out. |
-| `/trader-timemachine` | Time Machine | Replays every possible outcome of a trade before you risk a dollar: 10,000 simulated sessions plus every past time the setup fired. |
-| `/trader-risk` | Risk Manager | Checks every trade against your limits and stops anything over them. |
-| `/trader-budget` | Budget Manager | Sizes every position to your budget and your max loss per trade. |
-| `/trader-broker` | Order Executor | Sends approved orders to your broker, paper trading by default, never without your yes. |
-| `/trader-alerts` | Price Alerts | Rings when a price, a stop or the opening bell hits. |
-| `/trader-analyst` | Earnings Analyst | Reads earnings reports and sums up what changed. |
-| `/trader-pelosi` | Pelosi Tracker | Reads Congress's stock-trade disclosures the minute they are filed. |
-
-## How to use it
-
-Everything lands in a `trader/` folder in your project, and each skill reads
-what the last one wrote:
-
-```
-scanner -> news -> entry -> exit -> timemachine -> budget -> risk -> broker   (one trade)
-alerts: stop, target, flat by the close                                       (while it is open)
-news / analyst / pelosi                                                        (on a schedule)
-```
-
-An example, the trade in the reel: Tesla, Monday October 19 2026, real data.
-
-1. **`/trader-scanner`** at 10:15 AM ET: of the 231 charts in the reel's
-   scan, 42 had closed above their 15-minute opening range. TSLA is one: range 354.47 to 362.18,
-   the 10:10 candle closed at 364.18, 0.55 % over the top.
-2. **`/trader-news`**: the morning's TSLA headlines, in New York time
-   ("Tesla-SpaceX Merger Mania Strikes Wall Street Ahead of Earnings", 8:04,
-   tagged earnings and deal). Tesla reports this week: a day trade is out
-   before the close, so it is not exposed to the report.
-3. **`/trader-entry`** watched TSLA bar by bar. At 10:12 it said waiting (the
-   10:10 bar was still forming). At 10:15 it said triggered: the first
-   5-minute close above the range, 364.18.
-4. **`/trader-exit`** set the plan before the entry: stop at the range's
-   midpoint, 358.32, so 5.86 a share at risk; target one times that risk,
-   370.04; flat by 3:55 PM either way.
-5. **`/trader-timemachine`** replayed the rest of the day 10,000 times, each
-   5-minute candle drawn from TSLA's own candles at that time of day over the
-   previous 59 sessions (seed 19, so anyone can repeat it): target first
-   29.4 %, stop first 25.5 %, still open at the close 45.1 %. It also re-ran
-   the same rule on those 59 real sessions: it fired 33 times, 13 hit the
-   target, 15 the stop, 5 neither. Its verdict: close to a coin flip. That is
-   the point of looking before you risk a dollar.
-6. **`/trader-budget`** with a $5,000 account and a $50 max loss per trade:
-   50 / 5.86 = 8 shares ($2,913.44). If the stop fills at 358.32, the loss is
-   $46.88. It writes one bracket order: buy 8 TSLA, stop-loss 358.32,
-   take-profit 370.04.
-7. **`/trader-risk`** checks it against your limits: the max loss, the daily
-   loss limit, trades per day, reward to risk, the entry window, position
-   size and cash. PASS or BLOCK, with the reason.
-8. **`/trader-broker`** shows you the ticket in plain words. You type yes for
-   that exact order. Claude calls your brokerage connector (Alpaca's MCP
-   server, paper account by default), and Claude's own "Allow once / Deny"
-   card asks you one more time.
-9. **`/trader-alerts`** rings on the stop, the target and at 3:55 PM to
-   flatten whatever is still open.
-
-## The tools
-
-All standard-library Python. The data tools read public endpoints and are
-polite about it.
-
+### CLI Quick Reference
 ```bash
-python3 trader-scanner/scan.py universe                                # ~5,900 US stocks, Nasdaq Trader
-python3 trader-scanner/scan.py daily                                   # pre-market setups, whole universe
-python3 trader-scanner/scan.py orb --at 10:15                          # opening-range breakouts so far
-python3 trader-news/news.py --tickers TSLA --hours 12                  # headlines, 8-Ks, today's move
-python3 trader-entry/entry.py check TSLA --setup orb                   # waiting / triggered / expired
-python3 trader-entry/entry.py watch TSLA --every 30                    # bar by bar until it triggers
-python3 trader-exit/exit.py plan --stop or-mid --target 1R --write     # -> trader/plan.json
-python3 trader-timemachine/timemachine.py run --write                  # 10,000 replays + the history
-python3 trader-budget/size.py --write                                  # -> trader/orders.json
-python3 trader-risk/check.py                                           # PASS / BLOCK per order
-python3 trader-broker/ticket.py show                                   # the tickets, READY or not
-python3 trader-alerts/alerts.py add --from-plan                        # stop, target, flat by close
-python3 trader-alerts/alerts.py check                                  # rings what hit, once
-python3 trader-analyst/facts.py TSLA                                   # quarters, growth, EPS
-python3 trader-pelosi/ptr.py index --member pelosi                     # her PTRs this year
+# 1. Check IST market clock & next Tuesday expiry
+python trader-nifty-options/nifty_options.py clock
+
+# 2. Run NIFTY 50 analysis (use --allow-closed outside 09:30-15:00 IST)
+python trader-nifty-options/nifty_options.py analyze --allow-closed
+
+# 3. Run NIFTY 50 analysis with a supplied option chain JSON/CSV
+python trader-nifty-options/nifty_options.py analyze --option-chain tests/fixtures/nifty_option_chain_sample.json --allow-closed
+
+# 4. Run 60-session historical NIFTY 50 backtest
+python trader-nifty-options/nifty_options.py backtest --days 60
+
+# 5. Paper trade ledger workflow
+python trader-nifty-options/nifty_options.py paper enter --contract "NIFTY 01DEC26 25900 CE" --direction CALL --entry 120 --stop 112.5 --target 142.5 --lots 1
+python trader-nifty-options/nifty_options.py paper status
+python trader-nifty-options/nifty_options.py paper exit --price 142.5 --reason TARGET
+
+# 6. Supporting NSE constituent pipeline
+python trader-alerts/alerts.py clock
+python trader-scanner/scan.py universe
+python trader-scanner/scan.py daily --symbols ^NSEI,NIFTYBEES.NS,RELIANCE.NS,HDFCBANK.NS,ICICIBANK.NS --min-volume 0
+python trader-entry/entry.py watchlist
+python trader-exit/exit.py plan --symbol RELIANCE.NS --side long --entry 1250 --stop price:1240 --target price:1280 --time "10:15 AM" --write trader/plan.json
+python trader-timemachine/timemachine.py run --plan trader/plan.json --market NSE --replays 2000 --seed 42
+python trader-budget/size.py --plan trader/plan.json --config trader/config.json --write trader/orders.json
+python trader-risk/check.py --orders trader/orders.json --config trader/config.json --no-write
 ```
 
+### Automated Test Suite
+Run the active test suite covering `trader-nifty-options`, NSE integration pipeline, repo/skill validation, `trader-analyst`, and `trader-pelosi`:
 ```bash
-python3 -m unittest discover -s tests -v
+python -m unittest discover -s tests -v
+```
+*(Legacy upstream US-only tests expecting NYSE ET hours and USD fixtures are preserved in `tests/legacy_us/` for reference.)*
+
+---
+
+## 6. Daily Natural-Language Prompt Guide
+
+Once installed in `.agents/skills` and `~/.gemini/config/skills`, you can run your entire NIFTY 50 workflow using plain English prompts in Antigravity:
+
+- **Pre-Market Check (09:00–09:14 IST)**:  
+  *"Check the NSE market clock, India VIX, NIFTY 50 overnight catalysts, and list today's Tuesday weekly expiry and ATM strike zone."*
+- **Opening Range Scan (09:32–09:45 IST)**:  
+  *"Run the NSE ORB scanner across NIFTY 50 constituents (`09:15–09:30 IST` range) and check which index heavyweights triggered."*
+- **Intraday NIFTY 50 SMC & Option Setup Check (09:30–15:00 IST)**:  
+  *"Analyze NIFTY 50 (`5m`, `15m`, `1h`) with Smart Money Concepts (BOS, CHOCH, OB, FVG, Liquidity Sweeps), EMA 5/26, VWAP, RSI, and option chain from `my_option_chain.json`. Should I BUY CALL, BUY PUT, or HOLD? Show the 1:3 R:R plan in INR."*
+- **Risk-Sized Equity / ETF Check**:  
+  *"Plan a 3.0R intraday exit for `RELIANCE.NS`, run Time Machine Monte Carlo replay (`NSE`), size it to ₹500 max risk, and verify `trader-risk` passes."*
+- **Paper Trade Logging**:  
+  *"Log a paper BUY CALL on `NIFTY 01DEC26 25900 CE` at ₹120 with stop ₹112.5 and target ₹142.5 (1 lot = 65), then show my paper P&L vs the ₹1,000 daily profit target."*
+- **Post-Market Review (After 15:30 IST)**:  
+  *"Run a 60-day historical backtest on NIFTY 50 5m/15m/1h SMC + EMA strategy and summarize paper trading performance today."*
+
+---
+
+## 7. Complete Sample Trading Analysis (Observed Output)
+
+Below is a real run captured on **2026-11-26 at 17:14 IST** using live delayed Yahoo Finance data (`^NSEI`, `NIFTYBEES.NS`, `^INDIAVIX`) paired with the sample option-chain fixture (`tests/fixtures/nifty_option_chain_sample.json`):
+
+```text
+========================================================================
+NIFTY 50 INTRADAY OPTIONS ANALYSIS (NSE / IST / PAPER-ONLY)
+========================================================================
+Data Source       : Yahoo Finance (^NSEI spot, NIFTYBEES.NS volume proxy, ^INDIAVIX)
+Data Feed Status  : DELAYED / UNOFFICIAL (Yahoo Finance public endpoint; verify on NSE/broker terminal)
+Quote Timestamp   : 2026-11-26T15:31:27+05:30 IST
+Market Clock      : 2026-11-26 17:14 IST (Thursday) - after NSE close (15:30 IST)
+NIFTY 50 Spot     : 25884.5 | India VIX: 16.84
+Expiries (Tue)    : Weekly 2026-12-01 | Monthly 2026-12-29 | Lot Size: 65
+Daily Paper Guard : Trades 0/2 | Realized P&L ₹0.00 / Target ₹1,000.00
+------------------------------------------------------------------------
+[ 5m @ 2026-11-26 15:25] Close=25884.5 | EMA5=25892.67 EMA26=25875.2 (BULLISH_WEAK, cross=NONE) | RSI14=52.32 | VWAP=295.02 (ABOVE, proxy_etf) | Vol=LOW_VOLUME (0.76x avg)
+[15m @ 2026-11-26 15:15] Close=25884.5 | EMA5=25881.25 EMA26=25854.36 (BULLISH, cross=NONE) | RSI14=53.96 | VWAP=295.02 (ABOVE, proxy_etf) | Vol=LOW_VOLUME (0.49x avg)
+[ 1h @ 2026-11-26 15:15] Close=25884.5 | EMA5=25866.41 EMA26=25717.33 (BULLISH, cross=NONE) | RSI14=59.02 | VWAP=UNAVAILABLE (zero volume) | Vol=ZERO_VOLUME
+[S&R Levels] PDH=25951.65 PDL=25619.0 PDC=25819.25 Pivot=25796.63 | Supports=[25870.6, 25819.25, 25785.32] | Resistances=[25947.19, 25980.37, 26129.28]
+------------------------------------------------------------------------
+SMART MONEY CONCEPTS (SMC):
+   1h: Trend=BULLISH | Last=BOS_BULLISH @ 25951.65 (2026-11-26 10:15) | OB=BULLISH_OB[25196.0-25270.15], BULLISH_OB[25733.65-25876.0] | FVG=BULLISH_FVG[25466.1-25620.2], BULLISH_FVG[25366.4-25762.2] | Sweep=BEARISH_LIQUIDITY_SWEEP@25951.65(2026-11-26 11:15)
+  15m: Trend=BEARISH | Last=CHOCH_BEARISH @ 25865.2 (2026-11-26 13:00) | OB=BULLISH_OB[25717.0-25771.5], BEARISH_OB[25911.0-25949.05] | FVG=BULLISH_FVG[25366.4-25732.35], BULLISH_FVG[25859.25-25887.1] | Sweep=BULLISH_LIQUIDITY_SWEEP@25865.2(2026-11-26 14:30)
+   5m: Trend=BEARISH | Last=CHOCH_BEARISH @ 25885.2 (2026-11-26 15:25) | OB=BULLISH_OB[25786.35-25832.3], BEARISH_OB[25885.9-25903.25] | FVG=BULLISH_FVG[25856.15-25870.4], BULLISH_FVG[25879.65-25901.5] | Sweep=None
+------------------------------------------------------------------------
+OPTION CHAIN (Offline Test Fixture (NSE Option Chain Schema) | OFFLINE TEST FIXTURE | 2026-11-26 15:25:00+05:30):
+  Expiry=2026-12-01 | PCR(OI)=0.962 (NEUTRAL) | PCR(Vol)=0.796 | MaxPain=25900 | ATM IV=15.75%
+  Max CE OI (Resistance): 26000 (6950000) | Max PE OI (Support): 25800 (5820000)
+------------------------------------------------------------------------
+SIGNAL: HOLD
+  Bullish Confluence : 1h EMA5 > EMA26 bullish HTF bias; 1h SMC structure BULLISH; 15m EMA5/26 BULLISH; Price above intraday VWAP (proxy_etf); 5m RSI(14)=52.3 bullish momentum; Price reacting in 5m bullish OB/FVG
+  Bearish Confluence : 15m SMC CHOCH_BEARISH; 5m SMC structure BEARISH; Price reacting in 5m bearish OB/FVG
+  Unclear / Caution  : HTF (15m/1h) and LTF (5m) trend/SMC structure conflict
+  Suggested Strikes (reference only): ATM=25900 | CE={'itm': 25850, 'atm': 25900, 'otm': 25950} | PE={'itm': 25950, 'atm': 25900, 'otm': 25850}
+========================================================================
+Disclaimer: Educational/paper analysis only. No real orders are executed automatically.
 ```
 
-The tests run offline, on fixtures cut from real data: TSLA's 5-minute bars
-for the 60 days to October 19 2026, the 10:15 AM opening-range scan, Yahoo's
-TSLA headlines that morning, the House Clerk's 2026 index, real PTR text and
-real XBRL facts. They reproduce every number in the example above.
-
-## Fine print
-
-**Not financial advice.** This is software that reads public data and does
-arithmetic. It does not know your situation and it cannot see the future.
-Most people who day trade lose money. You can lose money. Decide for
-yourself, and talk to a licensed professional if you need advice.
-
-**No trade goes through until you say yes.** Only `/trader-broker` can lead to
-an order, and only after `/trader-risk` passes that exact order and you type
-yes for it in the chat. Set your brokerage tool to "Needs approval" in Claude
-(Customize, Connectors, tool permissions), never "Always allow", so Claude's
-own "Allow once / Deny" card is a second check. No options, margin, short
-selling or leverage unless you turn them on.
-
-**Paper first.** `"paper": true` is the default in `config.example.json`, and
-Alpaca's MCP server defaults to its paper account. Keys live in environment
-variables, never in the chat.
-
-**The Time Machine is a simulation, not a prediction.** It is built from the
-stock's own last 60 days of 5-minute bars. The future can do things those 60
-days never did: an earnings report, a halt, a headline. Treat its odds as a
-reality check, never as a promise.
-
-**A stop is a plan, not a guarantee.** In a fast market or across a gap, a
-stop order can fill well past its price. The max loss shown is the loss at
-the stop price.
-
-**The data is free and unofficial.** Yahoo Finance's chart endpoint is not an
-official API: it can lag, change or rate-limit you. The scanner and the entry
-timer read 1-minute or 5-minute bars, not every tick. Check anything that
-matters against your broker before you act on it.
-
-**Day-trading rules.** FINRA removed the $25,000 pattern-day-trader minimum
-on June 4, 2026 (Regulatory Notice 26-10), and brokers may phase the change
-in until October 20, 2027, so yours may still apply the old rule. If it does,
-set `"pdt_guard": true` and `/trader-risk` counts your day trades.
-
-**Congress's trades are public, not inside information.** Members must disclose
-trades over $1,000 within 45 days (the STOCK Act). The Pelosi skill reads those
-public filings the minute they post.
-
-**Taxes.** Day-trading gains are short-term gains, and frequent trading makes
-wash sales likely. Nothing here is tax advice.
-
-## Files
-
+### Observed 60-Session Backtest (`python trader-nifty-options/nifty_options.py backtest --days 60`)
+```text
+NIFTY 50 Historical Backtest (60 sessions) | Source: Yahoo Finance (^NSEI spot, NIFTYBEES.NS volume proxy, ^INDIAVIX)
+Trades: 66 | Wins: 21 | Losses: 45 | Win Rate: 31.8% | Targets: 19 | Stops: 43
+Spot Points: 578.51 | Est. Option P&L (1 lot=65, delta=0.5): ₹18,801.54
 ```
-trader-scanner/     SKILL.md, scan.py
-trader-news/        SKILL.md, news.py
-trader-entry/       SKILL.md, entry.py
-trader-exit/        SKILL.md, exit.py
-trader-timemachine/ SKILL.md, timemachine.py
-trader-risk/        SKILL.md, check.py
-trader-budget/      SKILL.md, size.py, config.example.json, targets.example.json
-trader-broker/      SKILL.md, ticket.py, claude_desktop_config.example.json
-trader-alerts/      SKILL.md, alerts.py, alerts.example.json
-trader-analyst/     SKILL.md, facts.py, metrics.example.json
-trader-pelosi/      SKILL.md, ptr.py
-tests/              unittest suite + offline fixtures
-```
-
-MIT. Made by [Jake Schincariol](https://opusjake.ai).
+*(Because `min_reward_risk` is `3.0`, a 31.8% win rate produced positive expectancy of `+578.51` NIFTY spot points over 60 sessions; option INR P&L is marked as an estimate at 0.50 delta x 65 lot size since Yahoo Finance does not carry historical NSE intraday option ticks.)*

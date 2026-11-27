@@ -16,6 +16,8 @@ argument-hint: "[member name] [--read]"
 
 # trader-pelosi
 
+> **NSE / India Scope Note:** `ptr.py` tracks **US Congressional** STOCK Act disclosures (`disclosures-clerk.house.gov`). It is kept intact for optional US-equity/macro awareness and does **not** apply to Indian NSE/NIFTY 50 stocks or Indian regulatory disclosures (SEBI SAST / insider trading filings). For NIFTY 50 intraday options workflows, use `/trader-nifty-options`, `/trader-alerts`, `/trader-scanner`, and `/trader-news`.
+
 Members of Congress have to report their trades, their spouse's and their
 dependent children's. The House Clerk posts every report as a PDF and lists
 them all in one index file per year. This skill reads that index, notices the

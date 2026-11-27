@@ -1,0 +1,51 @@
+^NSEI|NIFTY 50 Index
+NIFTYBEES.NS|Nippon India ETF Nifty 50 BeES
+RELIANCE.NS|Reliance Industries Ltd
+HDFCBANK.NS|HDFC Bank Ltd
+ICICIBANK.NS|ICICI Bank Ltd
+BHARTIARTL.NS|Bharti Airtel Ltd
+TCS.NS|Tata Consultancy Services Ltd
+INFY.NS|Infosys Ltd
+SBIN.NS|State Bank of India
+LT.NS|Larsen & Toubro Ltd
+ITC.NS|ITC Ltd
+AXISBANK.NS|Axis Bank Ltd
+KOTAKBANK.NS|Kotak Mahindra Bank Ltd
+HINDUNILVR.NS|Hindustan Unilever Ltd
+BAJFINANCE.NS|Bajaj Finance Ltd
+MARUTI.NS|Maruti Suzuki India Ltd
+SUNPHARMA.NS|Sun Pharmaceutical Industries Ltd
+M&M.NS|Mahindra & Mahindra Ltd
+NTPC.NS|NTPC Ltd
+TATAMOTORS.NS|Tata Motors Ltd
+TITAN.NS|Titan Company Ltd
+ULTRACEMCO.NS|UltraTech Cement Ltd
+HCLTECH.NS|HCL Technologies Ltd
+ASIANPAINT.NS|Asian Paints Ltd
+POWERGRID.NS|Power Grid Corporation of India Ltd
+ADANIPORTS.NS|Adani Ports and SEZ Ltd
+ONGC.NS|Oil and Natural Gas Corporation Ltd
+COALINDIA.NS|Coal India Ltd
+WIPRO.NS|Wipro Ltd
+BAJAJFINSV.NS|Bajaj Finserv Ltd
+JSWSTEEL.NS|JSW Steel Ltd
+TATASTEEL.NS|Tata Steel Ltd
+TRENT.NS|Trent Ltd
+BEL.NS|Bharat Electronics Ltd
+INDUSINDBK.NS|IndusInd Bank Ltd
+TECHM.NS|Tech Mahindra Ltd
+NESTLEIND.NS|Nestle India Ltd
+GRASIM.NS|Grasim Industries Ltd
+HINDALCO.NS|Hindalco Industries Ltd
+CIPLA.NS|Cipla Ltd
+DRREDDY.NS|Dr. Reddy's Laboratories Ltd
+EICHERMOT.NS|Eicher Motors Ltd
+HEROMOTOCO.NS|Hero MotoCorp Ltd
+APOLLOHOSP.NS|Apollo Hospitals Enterprise Ltd
+TATACONSUM.NS|Tata Consumer Products Ltd
+SBILIFE.NS|SBI Life Insurance Company Ltd
+HDFCLIFE.NS|HDFC Life Insurance Company Ltd
+BPCL.NS|Bharat Petroleum Corporation Ltd
+SHRIRAMFIN.NS|Shriram Finance Ltd
+ADANIENT.NS|Adani Enterprises Ltd
+BAJAJ-AUTO.NS|Bajaj Auto Ltd

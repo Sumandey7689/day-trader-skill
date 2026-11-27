@@ -49,10 +49,17 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-YAHOO = "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%s&region=US&lang=en-US"
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+YAHOO = "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%s&region=IN&lang=en-IN"
+YAHOO_US = "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%s&region=US&lang=en-US"
 CHART = "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=1d&interval=5m"
 SEC_FEED = ("https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=%s&type=%s"
             "&dateb=&owner=include&count=%d&output=atom")
@@ -60,7 +67,8 @@ TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 PLACEHOLDER = "you@example.com"
 BROWSER_UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 KEEP_DAYS = 30
-MOVE_PCT = 3.0  # a stock this far from yesterday's close is flagged as moving
+MOVE_PCT = 1.5  # flag 1.5%+ moves on NIFTY / NSE equities
+IST_OFFSET = _dt.timedelta(hours=5, minutes=30)
 
 ITEMS_8K = {
     "1.01": "material agreement", "1.02": "agreement ended", "1.03": "bankruptcy",
@@ -75,16 +83,16 @@ ITEMS_8K = {
 }
 IMPORTANT_ITEMS = {"1.03", "1.05", "2.02", "2.04", "2.06", "3.01", "4.02", "5.01", "5.02"}
 KEYWORDS = [
-    ("earnings", r"\bearnings\b|\bresults\b|\bEPS\b|\bguidance\b|\bforecast\b"),
+    ("earnings", r"\bearnings\b|\bresults\b|\bEPS\b|\bguidance\b|\bforecast\b|\bQ[1-4]\b"),
     ("analyst", r"\bupgrade[sd]?\b|\bdowngrade[sd]?\b|price target|\boutperform\b|\bunderperform\b"),
     ("legal", r"\blawsuit\b|\bsued\b|\bprobe\b|\binvestigation\b|\bSEC charges\b|\bantitrust\b|\bjudge\b|\bcourt\b"),
     ("deal", r"\bacqui(?:re|res|red|sition)\b|\bmerger\b|\bbuyout\b|\btakeover\b|\bdeal\b"),
-    ("capital", r"\bdividend\b|\bbuyback\b|\brepurchase\b|\bstock split\b|\boffering\b"),
-    ("people", r"\bCEO\b|\bCFO\b|\bresign|\bsteps down\b|\bappoint"),
+    ("capital", r"\bdividend\b|\bbuyback\b|\brepurchase\b|\bstock split\b|\boffering\b|\bQIP\b"),
+    ("people", r"\bCEO\b|\bCFO\b|\bMD\b|\bresign|\bsteps down\b|\bappoint"),
     ("risk", r"\brecall\b|\bbankrupt|\bdefault\b|\bdelist|\bhack|\bbreach\b|\boutage\b"),
-    ("halt", r"\bhalt(?:s|ed)?\b|\btrading (?:pause|suspen)"),
-    ("regulatory", r"\bFDA\b|\bapproval\b|\bapproves\b|\bclinical\b|\bFTC\b|\bDOJ\b"),
-    ("macro", r"\bFed\b|\bFOMC\b|\bCPI\b|\binflation\b|\bjobs report\b|\bpayrolls\b|\btariffs?\b|\bfutures\b"),
+    ("halt", r"\bhalt(?:s|ed)?\b|\btrading (?:pause|suspen)|upper circuit|lower circuit"),
+    ("regulatory", r"\bSEBI\b|\bRBI\b|\bNSE\b|\bFDA\b|\bapproval\b|\bapproves\b|\bclinical\b"),
+    ("macro", r"\bRBI\b|\bMPC\b|\brepo rate\b|\bNIFTY\b|\bSensex\b|\bFII\b|\bDII\b|\bFed\b|\bFOMC\b|\bCPI\b|\binflation\b|\bGDP\b|\btariffs?\b"),
 ]
 
 
@@ -101,10 +109,10 @@ def _nth_sunday(year, month, n):
 
 
 def eastern_offset(utc):
-    """Hours from UTC for New York: -4 in daylight time, -5 otherwise (US rule since 2007)."""
+    """Hours from UTC for New York: -4 in daylight time, -5 otherwise."""
     y = utc.year
-    start = _dt.datetime.combine(_nth_sunday(y, 3, 2), _dt.time(7, 0))   # 2:00 EST
-    end = _dt.datetime.combine(_nth_sunday(y, 11, 1), _dt.time(6, 0))    # 2:00 EDT
+    start = _dt.datetime.combine(_nth_sunday(y, 3, 2), _dt.time(7, 0))
+    end = _dt.datetime.combine(_nth_sunday(y, 11, 1), _dt.time(6, 0))
     naive = utc.replace(tzinfo=None)
     return -4 if start <= naive < end else -5
 
@@ -114,6 +122,13 @@ def to_eastern(utc):
     if utc.tzinfo is not None:
         utc = utc.astimezone(_dt.timezone.utc)
     return utc.replace(tzinfo=None) + _dt.timedelta(hours=eastern_offset(utc))
+
+
+def to_ist(utc):
+    """Aware or naive UTC -> naive IST wall-clock time (UTC+05:30)."""
+    if utc.tzinfo is not None:
+        utc = utc.astimezone(_dt.timezone.utc)
+    return utc.replace(tzinfo=None) + IST_OFFSET
 
 
 # ---------------------------------------------------------------- inputs
@@ -192,7 +207,10 @@ class Fetcher(object):
 
 
 def yahoo_symbol(ticker):
-    return ticker.upper().replace(".", "-")
+    s = ticker.upper()
+    if s.endswith((".NS", ".BO")) or s.startswith("^"):
+        return urllib.parse.quote(s, safe="")
+    return urllib.parse.quote(s.replace(".", "-"), safe="")
 
 
 def cik_map(fetcher, state):
@@ -435,25 +453,39 @@ def remember(items, state, now):
     state["last_check"] = stamp
 
 
-def render_moves(moves, move_pct=MOVE_PCT):
+def _fmt_tz(dt, market="NSE"):
+    if market == "NSE":
+        return to_ist(dt), "IST"
+    return to_eastern(dt), "ET"
+
+
+def render_moves(moves, move_pct=MOVE_PCT, market="NSE"):
     out = []
     for m in moves:
         flag = "MOVING" if abs(m["pct"]) >= move_pct else ""
-        when = (" at %s ET" % to_eastern(m["time"]).strftime("%H:%M")) if m.get("time") else ""
-        out.append("%-6s %s %+.2f%% vs yesterday's close %s%s  %s" % (
+        if m.get("time"):
+            loc, tz_lbl = _fmt_tz(m["time"], market)
+            when = " at %s %s" % (loc.strftime("%H:%M"), tz_lbl)
+        else:
+            when = ""
+        out.append("%-12s %s %+.2f%% vs yesterday's close %s%s  %s" % (
             m["ticker"], "{:,.2f}".format(m["price"]), m["pct"], "{:,.2f}".format(m["prev_close"]),
             when, flag))
     return out
 
 
-def render(items, errors, now, moves=None, move_pct=MOVE_PCT):
-    out = render_moves(moves or [], move_pct)
+def render(items, errors, now, moves=None, move_pct=MOVE_PCT, market="NSE"):
+    out = render_moves(moves or [], move_pct, market=market)
     if out:
         out.append("")
     if not items:
         out.append("Nothing new.")
     for it in items:
-        when = to_eastern(it["time"]).strftime("%Y-%m-%d %H:%M ET") if it["time"] else "time unknown"
+        if it["time"]:
+            loc, tz_lbl = _fmt_tz(it["time"], market)
+            when = "%s %s" % (loc.strftime("%Y-%m-%d %H:%M"), tz_lbl)
+        else:
+            when = "time unknown"
         mark = "!" if it.get("important") else " "
         who = ",".join(it["touches"]) or it["ticker"]
         out.append("%s %s  %-11s %-13s %s" % (mark, when, who, it["source"], it["title"]))
@@ -464,8 +496,9 @@ def render(items, errors, now, moves=None, move_pct=MOVE_PCT):
         out.append("      " + "  ".join(extra))
     for e in errors:
         out.append("note: %s" % e)
-    out.append("Checked %s. Headlines are leads, not facts; open the story before acting. "
-               "Not financial advice." % to_eastern(now).strftime("%Y-%m-%d %H:%M ET"))
+    loc_now, tz_now = _fmt_tz(now, market)
+    out.append("Checked %s %s. Headlines are leads, not facts; open the story before acting. "
+               "Not financial advice." % (loc_now.strftime("%Y-%m-%d %H:%M"), tz_now))
     return "\n".join(out) + "\n"
 
 
@@ -480,7 +513,7 @@ def _json_ready(items):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--tickers", nargs="*", help="default: watchlist + plan + portfolio")
+    ap.add_argument("--tickers", nargs="*", help="default: watchlist + plan + portfolio (or ^NSEI)")
     ap.add_argument("--portfolio", default="trader/portfolio.json")
     ap.add_argument("--watchlist", default="trader/watchlist.json")
     ap.add_argument("--plan", default="trader/plan.json")
@@ -493,6 +526,7 @@ def main(argv=None):
     ap.add_argument("--move-pct", type=float, default=MOVE_PCT, help="flag a move this big (percent)")
     ap.add_argument("--user-agent", help="SEC User-Agent: \"Your Name you@example.com\"")
     ap.add_argument("--config", default="trader/config.json")
+    ap.add_argument("--market", default="NSE", choices=["NSE", "NYSE"])
     ap.add_argument("--offline", metavar="DIR")
     ap.add_argument("--now", help="ISO time, for reproducible runs")
     ap.add_argument("--dry-run", action="store_true", help="do not update the state file")
@@ -506,14 +540,14 @@ def main(argv=None):
     else:
         watch = watch_from_files(args.portfolio, args.watchlist, args.plan)
     if not watch:
-        print("news: no tickers. Pass --tickers, or run /trader-scanner first (it writes "
-              "trader/watchlist.json).", file=sys.stderr)
+        print("news: no tickers. Pass --tickers ^NSEI RELIANCE.NS, or run /trader-scanner first.", file=sys.stderr)
         return 2
     now = parse_time(args.now) if args.now else _dt.datetime.now(_dt.timezone.utc)
     state = load_json(args.state) or {}
     errors = []
     ua = sec_user_agent(args.user_agent, args.config)
-    sec = not args.no_sec
+    all_indian = all(t.endswith((".NS", ".BO")) or t.startswith("^") for t in watch)
+    sec = (not args.no_sec) and (not all_indian)
     if sec and not ua and not args.offline:
         errors.append("SEC filings skipped: set sec_user_agent in trader/config.json or "
                       "SEC_USER_AGENT (\"Your Name you@example.com\") to include them")
@@ -530,7 +564,7 @@ def main(argv=None):
         print(json.dumps({"checked": now.isoformat(), "moves": mv, "items": _json_ready(shown),
                           "notes": errors}, indent=2))
     else:
-        sys.stdout.write(render(shown, errors, now, moves, args.move_pct))
+        sys.stdout.write(render(shown, errors, now, moves, args.move_pct, market=args.market))
     if not args.dry_run:
         remember(items, state, now)
         folder = os.path.dirname(args.state)

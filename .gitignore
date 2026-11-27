@@ -1,0 +1,16 @@
+# Local API secrets & runtime trading state
+trader/dhan.json
+trader/whatsapp.json
+.env
+trader/paper_ledger.json
+trader/spot_watch.json
+trader/nifty_signal.json
+trader/orders.json
+trader/plan.json
+trader/entry.json
+trader/watchlist.json
+trader/timemachine.json
+trader/prices.json
+trader/state/
+__pycache__/
+*.pyc

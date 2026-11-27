@@ -78,25 +78,32 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 PAUSE = 0.5          # seconds between requests: be polite to free endpoints
 BACKOFF = 5.0        # seconds to wait once after a 429
 HOSTS = ("query2", "query1")
 INTERVAL = 300       # 5-minute bars, in seconds
-SESSION_BARS = 78    # 9:30 to 16:00 in 5-minute bars
-OPEN_MIN = 9 * 60 + 30
-CLOSE_MIN = 16 * 60
+MARKET = "NSE"
+IST_OFFSET = datetime.timedelta(hours=5, minutes=30)
+SESSION_BARS = 75    # 09:15 to 15:30 IST in 5-minute bars
+OPEN_MIN = 9 * 60 + 15
+CLOSE_MIN = 15 * 60 + 30
 MIN_SESSIONS = 20
 SAMPLE_PATHS = 160
 BAND_PATHS = 2000
 BAND_Q = (0.05, 0.25, 0.5, 0.75, 0.95)
 HIST_BINS = 24
-COIN_FLIP = 0.05     # verdict thresholds, see the docstring
+COIN_FLIP = 0.05
 STRONG = 0.15
 MANY_NEITHER = 0.40
 EPOCH = datetime.datetime(1970, 1, 1)
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-NYSE_EARLY_CLOSE = {  # 1:00 p.m. ET, from https://www.nyse.com/markets/hours-calendars (read 2026-10-13)
+NYSE_EARLY_CLOSE = {
     "2026-11-27": "day after Thanksgiving",
     "2026-12-24": "Christmas Eve",
     "2027-11-26": "day after Thanksgiving",
@@ -108,7 +115,7 @@ class TMError(Exception):
     pass
 
 
-# ---------------------------------------------------------------- time (copied from trader-alerts)
+# ---------------------------------------------------------------- time
 
 def _nth_sunday(year, month, n):
     d = datetime.date(year, month, 1)
@@ -117,21 +124,22 @@ def _nth_sunday(year, month, n):
 
 
 def eastern_offset(utc):
-    """Hours from UTC for New York: -4 in daylight time, -5 otherwise.
-    DST runs from 2:00 a.m. on the second Sunday of March to 2:00 a.m. on the
-    first Sunday of November (US rule since 2007)."""
     y = utc.year
-    start = datetime.datetime.combine(_nth_sunday(y, 3, 2), datetime.time(7, 0))   # 2:00 EST
-    end = datetime.datetime.combine(_nth_sunday(y, 11, 1), datetime.time(6, 0))    # 2:00 EDT
+    start = datetime.datetime.combine(_nth_sunday(y, 3, 2), datetime.time(7, 0))
+    end = datetime.datetime.combine(_nth_sunday(y, 11, 1), datetime.time(6, 0))
     naive = utc.replace(tzinfo=None)
     return -4 if start <= naive < end else -5
 
 
 def to_eastern(utc):
+    if MARKET == "NSE":
+        return utc.replace(tzinfo=None) + IST_OFFSET
     return utc.replace(tzinfo=None) + datetime.timedelta(hours=eastern_offset(utc))
 
 
 def eastern_to_utc(local):
+    if MARKET == "NSE":
+        return local.replace(tzinfo=None) - IST_OFFSET
     for off in (-4, -5):
         utc = local - datetime.timedelta(hours=off)
         if eastern_offset(utc) == off:
@@ -140,14 +148,13 @@ def eastern_to_utc(local):
 
 
 def parse_now(text):
-    """ISO time -> naive UTC. A time without an offset is taken as New York time."""
     if not text:
         return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
     t = text.strip().replace("Z", "+00:00")
     try:
         dt = datetime.datetime.fromisoformat(t)
     except ValueError:
-        raise TMError("--now wants a time like \"2026-10-19 10:15\" (New York) or ...Z (UTC)")
+        raise TMError("--now wants a time like \"2026-11-26 10:15\" (IST) or ...Z (UTC)")
     if dt.tzinfo is None:
         return eastern_to_utc(dt)
     return (dt - dt.utcoffset()).replace(tzinfo=None)
@@ -158,10 +165,9 @@ def utc_of(ts):
 
 
 def parse_clock(text, what):
-    """'10:15 AM', '10:15am', '15:55' or '3:55' (a bare 1 to 8 o'clock means p.m.) -> minutes after midnight."""
     m = re.match(r"^\s*(\d{1,2}):(\d{2})\s*(?:([AaPp])\.?\s*[Mm]\.?)?\s*$", str(text or ""))
     if not m:
-        raise TMError("%s wants a New York time like 10:15 AM or 15:55, not %r" % (what, text))
+        raise TMError("%s wants a time like 10:15 AM or 15:15, not %r" % (what, text))
     h, mi, ap = int(m.group(1)), int(m.group(2)), (m.group(3) or "").lower()
     if mi > 59 or h > 23 or (ap and not 1 <= h <= 12):
         raise TMError("%s %r is not a clock time" % (what, text))
@@ -185,9 +191,16 @@ def clock24(minutes):
 
 # ---------------------------------------------------------------- data
 
+def _plain_yahoo_sym(sym):
+    s = sym.upper()
+    if s.endswith((".NS", ".BO")) or s.startswith("^"):
+        return s
+    return s.replace(".", "-")
+
+
 def chart_url(sym, host="query2"):
     return "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=60d&interval=5m" % (
-        host, urllib.parse.quote(sym.upper().replace(".", "-")))
+        host, urllib.parse.quote(_plain_yahoo_sym(sym), safe=""))
 
 
 def _sleep(seconds):
@@ -316,15 +329,38 @@ def split_sessions(bars):
 
 
 def full_sessions(days, before):
-    """Full sessions (all 78 bars) strictly before the plan's date, oldest first,
-    and the short ones that were left out (half days, gaps)."""
+    """Full sessions strictly before the plan's date, oldest first,
+    and the short ones that were left out (half days, gaps).
+    For NSE, Yahoo omits/nulls up to 2-3 closing-auction bars (15:20/15:25 IST) on historical 5m days;
+    sessions with >= SESSION_BARS - 5 valid bars are normalized by carrying forward the last valid close."""
     full, short = [], []
+    min_req = (SESSION_BARS - 5) if MARKET == "NSE" else SESSION_BARS
     for d in sorted(days):
         if d >= before:
             continue
         s = days[d]
         if len(s) == SESSION_BARS:
             full.append((d, [s[i] for i in range(SESSION_BARS)]))
+        elif MARKET == "NSE" and len(s) >= min_req and 0 in s:
+            filled = []
+            prev_c = s[0]["c"]
+            for i in range(SESSION_BARS):
+                if i in s:
+                    b = s[i]
+                    prev_c = b["c"]
+                    filled.append(b)
+                else:
+                    filled.append({
+                        "date": d,
+                        "slot": i,
+                        "start": clock24(OPEN_MIN + 5 * i),
+                        "o": prev_c,
+                        "h": prev_c,
+                        "l": prev_c,
+                        "c": prev_c,
+                        "v": 0,
+                    })
+            full.append((d, filled))
         else:
             short.append({"date": d, "bars": len(s)})
     return full, short
@@ -531,7 +567,7 @@ def load_plan(a, now_utc):
 def normalize_plan(raw, src="flags"):
     """A plan dict (trader/plan.json shape) -> the checked plan the time machine runs."""
     sym = str(raw.get("symbol") or "").strip().upper()
-    if not re.match(r"^[A-Z][A-Z0-9.\-]{0,9}$", sym):
+    if not re.match(r"^[\^A-Z][A-Z0-9.\-&]{0,20}$", sym):
         raise TMError("the plan needs a ticker symbol, got %r" % raw.get("symbol"))
     side = str(raw.get("side") or "buy").lower()
     if side not in ("buy", "sell"):
@@ -686,7 +722,7 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     result = chart_result(text, sym)
     meta, bars, dropped = parse_bars(result, now_utc)
     msym = str(meta.get("symbol") or "").upper()
-    if msym and msym != sym.replace(".", "-"):
+    if msym and msym != _plain_yahoo_sym(sym):
         raise TMError("the data is for %s but the plan is for %s" % (msym, sym))
     gran = meta.get("dataGranularity")
     if gran and gran != "5m":
@@ -694,7 +730,7 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     if not bars:
         raise TMError("no complete 5-minute bars for %s in the data" % sym)
     k = plan["entry_bar"]
-    early = plan["date"] in NYSE_EARLY_CLOSE
+    early = (MARKET == "NYSE") and (plan["date"] in NYSE_EARLY_CLOSE)
     end_min = EARLY_MIN if early else CLOSE_MIN
     until_min = end_min if until is None else parse_clock(until, "--until")
     if (until_min - OPEN_MIN) % 5 or until_min > end_min:
@@ -735,12 +771,13 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
                    "note": "skipped: the history replay knows the opening-range breakout (orb) only, "
                            "this plan's setup is %r" % plan["setup"]}
     last_bar = bars[-1]
+    tz_tag = "IST" if MARKET == "NSE" else "ET"
     return {
         "created_by": "trader-timemachine",
         "created_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": source,
         "data": {"symbol": msym or sym, "interval": "5m", "range": "60d",
-                 "last_bar": "%s %s ET" % (last_bar["date"], last_bar["start"]),
+                 "last_bar": "%s %s %s" % (last_bar["date"], last_bar["start"], tz_tag),
                  "dropped": dropped, "short_sessions_left_out": short},
         "plan": plan_out,
         "mc": mc,
@@ -934,17 +971,29 @@ def main(argv=None):
 
     p = sub.add_parser("run", help="replay the plan: 10,000 simulated sessions plus the history")
     common(p)
+    p.add_argument("--market", default="NSE", choices=["NSE", "NYSE"])
     p.add_argument("--json", action="store_true")
     p.add_argument("--write", nargs="?", const="trader/timemachine.json", metavar="PATH",
                    help="save the result (default trader/timemachine.json)")
     p = sub.add_parser("chart", help="ASCII fan chart of the replays")
     common(p)
+    p.add_argument("--market", default="NSE", choices=["NSE", "NYSE"])
     p.add_argument("--from", dest="from_file", nargs="?", const="trader/timemachine.json", metavar="PATH",
                    help="draw a saved result instead of running again")
     a = ap.parse_args(argv)
     if not a.cmd:
         ap.print_help()
         return 1
+    global MARKET, SESSION_BARS, OPEN_MIN, CLOSE_MIN
+    MARKET = getattr(a, "market", "NSE")
+    if MARKET == "NYSE":
+        SESSION_BARS = 78
+        OPEN_MIN = 9 * 60 + 30
+        CLOSE_MIN = 16 * 60
+    else:
+        SESSION_BARS = 75
+        OPEN_MIN = 9 * 60 + 15
+        CLOSE_MIN = 15 * 60 + 30
     try:
         return {"run": cmd_run, "chart": cmd_chart}[a.cmd](a)
     except TMError as e:

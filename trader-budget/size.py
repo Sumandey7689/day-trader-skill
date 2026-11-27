@@ -58,41 +58,59 @@ import math
 import os
 import sys
 
-# v2 defaults: the contract's config.example.json. Missing keys fall back to these.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 DEFAULTS = {
+    "market": "NSE",
+    "currency": "INR",
+    "lot_size": 65,
     "budget": None,
+    "budget_inr": 100000,
     "cash_buffer_pct": 10,
-    "max_position_pct": 75,
-    "max_order_usd": 4000,
-    "min_order_usd": 5,
-    "max_loss_per_trade_usd": 50,
-    "max_daily_loss_usd": 150,
-    "max_trades_per_day": 3,
-    "max_orders_per_day": 10,
-    "min_reward_risk": 1.0,
+    "max_position_pct": 50,
+    "max_order_inr": 50000,
+    "min_order_inr": 500,
+    "max_loss_per_trade_inr": 500,
+    "max_daily_loss_inr": 1000,
+    "daily_profit_target_inr": 1000,
+    "max_order_usd": None,
+    "min_order_usd": None,
+    "max_loss_per_trade_usd": None,
+    "max_daily_loss_usd": None,
+    "max_trades_per_day": 2,
+    "max_orders_per_day": 6,
+    "min_reward_risk": 3.0,
     "require_stop": True,
-    "no_entries_before": "09:45",
-    "no_entries_after": "15:30",
-    "flat_by": "15:55",
+    "no_entries_before": "09:30",
+    "no_entries_after": "15:00",
+    "flat_by": "15:15",
     "fractional": False,
-    "broker": "alpaca",
+    "broker": "paper",
     "paper": True,
+    "allow_live_execution": False,
     "blocked": [],
-    "allow_options": False,
+    "allow_options": True,
     "allow_margin": False,
-    "allow_short": False,
+    "allow_short": True,
     "pdt_guard": False,
 }
 EPS = 1e-9
 FRESH_MINUTES = 15
-SETUP_WORDS = {"orb": "opening-range breakout", "flag": "flag", "bounce": "oversold bounce"}
+IST_OFFSET = datetime.timedelta(hours=5, minutes=30)
+MARKET = "NSE"
+CURRENCY = "INR"
+SETUP_WORDS = {"orb": "opening-range breakout", "flag": "flag", "bounce": "oversold bounce",
+               "smc_ema_nifty_options": "NIFTY 50 SMC + EMA5/26"}
 
 
 class SizeError(Exception):
     pass
 
 
-# ---------------------------------------------------------------- time (New York, no tz files)
+# ---------------------------------------------------------------- time
 
 def _nth_sunday(year, month, n):
     d = datetime.date(year, month, 1)
@@ -101,21 +119,22 @@ def _nth_sunday(year, month, n):
 
 
 def eastern_offset(utc):
-    """Hours from UTC for New York: -4 in daylight time, -5 otherwise.
-    DST runs from 2:00 a.m. on the second Sunday of March to 2:00 a.m. on the
-    first Sunday of November (US rule since 2007)."""
     y = utc.year
-    start = datetime.datetime.combine(_nth_sunday(y, 3, 2), datetime.time(7, 0))   # 2:00 EST
-    end = datetime.datetime.combine(_nth_sunday(y, 11, 1), datetime.time(6, 0))    # 2:00 EDT
+    start = datetime.datetime.combine(_nth_sunday(y, 3, 2), datetime.time(7, 0))
+    end = datetime.datetime.combine(_nth_sunday(y, 11, 1), datetime.time(6, 0))
     naive = utc.replace(tzinfo=None)
     return -4 if start <= naive < end else -5
 
 
 def to_eastern(utc):
+    if MARKET == "NSE":
+        return utc.replace(tzinfo=None) + IST_OFFSET
     return utc.replace(tzinfo=None) + datetime.timedelta(hours=eastern_offset(utc))
 
 
 def eastern_to_utc(local):
+    if MARKET == "NSE":
+        return local.replace(tzinfo=None) - IST_OFFSET
     for off in (-4, -5):
         utc = local - datetime.timedelta(hours=off)
         if eastern_offset(utc) == off:
@@ -124,21 +143,19 @@ def eastern_to_utc(local):
 
 
 def parse_now(text):
-    """ISO time -> naive UTC. A time without an offset is taken as New York time."""
     if not text:
         return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
     t = text.strip().replace("Z", "+00:00")
     try:
         dt = datetime.datetime.fromisoformat(t)
     except ValueError:
-        raise SizeError("--now wants a time like \"2026-10-19 10:15\" (New York) or ...Z (UTC)")
+        raise SizeError("--now wants a time like \"2026-11-26 10:15\" (IST) or ...Z (UTC)")
     if dt.tzinfo is None:
         return eastern_to_utc(dt)
     return (dt - dt.utcoffset()).replace(tzinfo=None)
 
 
 def parse_utc(text):
-    """"2026-10-19T14:52:13Z" -> naive UTC, or None."""
     if not text:
         return None
     try:
@@ -171,6 +188,9 @@ def load_config(path):
     cfg = dict(DEFAULTS)
     if path and os.path.exists(path):
         cfg.update(read_json(path, "config"))
+    global MARKET, CURRENCY
+    MARKET = str(cfg.get("market") or "NSE").upper()
+    CURRENCY = str(cfg.get("currency") or ("INR" if MARKET == "NSE" else "USD")).upper()
     return cfg
 
 
@@ -295,45 +315,48 @@ def _num(x):
 
 def money(x):
     x = float(x)
+    csym = "₹" if CURRENCY == "INR" else "$"
     if abs(x - round(x)) < 0.005:
-        return "$" + "{:,.0f}".format(round(x))
-    return "$" + "{:,.2f}".format(x)
+        return csym + "{:,.0f}".format(round(x))
+    return csym + "{:,.2f}".format(x)
+
+
+def _cfg_val(c, inr_key, usd_key):
+    if c.get(usd_key) is not None and CURRENCY != "INR":
+        return _f(c.get(usd_key))
+    if c.get(inr_key) is not None:
+        return _f(c.get(inr_key))
+    return _f(c.get(usd_key))
 
 
 # ---------------------------------------------------------------- plan mode (the default)
 
 def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=None):
-    """Pure function: one plan + your rules -> the sizing (a dict). qty may be 0.
-
-    limit  the limit price for a limit order (None = market)
-    price  a FRESH latest price; a market order is sized at the higher of it and the plan's entry
-    cash   the cash in trader/portfolio.json, if there is one
-    today  New York date (YYYY-MM-DD); a plan for another day is refused"""
+    """Pure function: one plan + your rules -> the sizing (a dict). qty may be 0."""
     c = dict(DEFAULTS)
     c.update(cfg or {})
     if not isinstance(plan, dict):
         raise SizeError("the plan is not a JSON object")
     sym = str(plan.get("symbol") or "").strip().upper()
     if not sym:
-        raise SizeError("the plan has no symbol (run trader-exit)")
+        raise SizeError("the plan has no symbol (run trader-exit or trader-nifty-options)")
     side = str(plan.get("side") or "buy").strip().lower()
     if side != "buy":
-        raise SizeError("this pack sizes long (buy) day trades only; the plan says %r" % side)
+        raise SizeError("size_trade expects buy-side entry (including buying CE/PE options); got %r" % side)
     if today and plan.get("date") and str(plan["date"]) != today:
-        raise SizeError("the plan is for %s and today is %s in New York: make a new plan with trader-exit"
+        raise SizeError("the plan is for %s and today is %s: make a new plan first"
                         % (plan["date"], today))
     entry_plan, stop, target = _f(plan.get("entry")), _f(plan.get("stop")), _f(plan.get("target"))
     for name, v in (("entry", entry_plan), ("stop", stop), ("target", target)):
         if v is None or v <= 0:
-            raise SizeError("the plan needs a positive %s (run trader-exit); a bracket order needs entry, "
-                            "stop and target" % name)
+            raise SizeError("the plan needs a positive %s (run trader-exit)" % name)
     blocked = {str(b).upper() for b in (c.get("blocked") or [])}
     if sym in blocked:
         raise SizeError("%s is on your blocked list" % sym)
 
-    budget = float(budget if budget is not None else (c.get("budget") or 0))
-    if budget <= 0:
-        raise SizeError("no budget: pass --budget or set \"budget\" in trader/config.json")
+    budget_val = float(budget if budget is not None else (_cfg_val(c, "budget_inr", "budget") or 0))
+    if budget_val <= 0:
+        raise SizeError("no budget: pass --budget or set \"budget_inr\" in trader/config.json")
     buf_pct = float(c.get("cash_buffer_pct") or 0)
     if not 0 <= buf_pct < 100:
         raise SizeError("cash_buffer_pct must be between 0 and 100")
@@ -346,38 +369,43 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
         ref, ref_from = round_cent(entry_plan), "plan"
     stop, target = round_cent(stop), round_cent(target)
     if stop >= ref:
-        raise SizeError("the stop %s is not below the entry %s; a long trade needs its stop underneath"
-                        % (_price(stop), _price(ref)))
+        raise SizeError("the stop %s is not below the entry %s" % (_price(stop), _price(ref)))
     if target <= ref:
-        raise SizeError("the target %s is not above the entry %s: the move has already happened. "
-                        "Skip it or make a new plan with trader-exit" % (_price(target), _price(ref)))
+        raise SizeError("the target %s is not above the entry %s" % (_price(target), _price(ref)))
     risk_c = int(round((ref - stop) * 100))
     reward_c = int(round((target - ref) * 100))
     risk = risk_c / 100.0
 
-    cash_buffer = round(budget * buf_pct / 100.0, 2)
-    available = budget - cash_buffer
-    cash_note = "budget %s minus the %s cash buffer" % (money(budget), money(cash_buffer))
+    is_option = sym.endswith(("CE", "PE")) or " CE" in sym or " PE" in sym
+    lot_size = int(plan.get("lot_size") or c.get("lot_size") or 1) if is_option else 1
+
+    def _fit_units(amt, unit_price):
+        raw = shares_for(amt, unit_price)
+        return (raw // lot_size) * lot_size if lot_size > 1 else raw
+
+    cash_buffer = round(budget_val * buf_pct / 100.0, 2)
+    available = budget_val - cash_buffer
+    cash_note = "budget %s minus the %s cash buffer" % (money(budget_val), money(cash_buffer))
     if cash is not None and cash - cash_buffer < available - 0.005:
         available = cash - cash_buffer
         cash_note = "cash %s in trader/portfolio.json minus the %s buffer" % (money(cash), money(cash_buffer))
     available = max(round(available, 2), 0.0)
 
     limits = []
-    max_loss = _f(c.get("max_loss_per_trade_usd"))
+    max_loss = _cfg_val(c, "max_loss_per_trade_inr", "max_loss_per_trade_usd")
     if max_loss:
-        limits.append({"name": "max loss", "usd": max_loss, "per": risk, "shares": shares_for(max_loss, risk),
-                       "how": "%s max loss / %s risk a share" % (money(max_loss), _price(risk))})
+        limits.append({"name": "max loss", "usd": max_loss, "per": risk, "shares": _fit_units(max_loss, risk),
+                       "how": "%s max loss / %s risk per unit" % (money(max_loss), _price(risk))})
     cap_pct = _f(c.get("max_position_pct"))
     if cap_pct:
-        cap = round(budget * cap_pct / 100.0, 2)
-        limits.append({"name": "position cap", "usd": cap, "per": ref, "shares": shares_for(cap, ref),
-                       "how": "%s%% of %s = %s / %s" % (_num(cap_pct), money(budget), money(cap), _price(ref))})
-    max_order = _f(c.get("max_order_usd"))
+        cap = round(budget_val * cap_pct / 100.0, 2)
+        limits.append({"name": "position cap", "usd": cap, "per": ref, "shares": _fit_units(cap, ref),
+                       "how": "%s%% of %s = %s / %s" % (_num(cap_pct), money(budget_val), money(cap), _price(ref))})
+    max_order = _cfg_val(c, "max_order_inr", "max_order_usd")
     if max_order:
-        limits.append({"name": "max order", "usd": max_order, "per": ref, "shares": shares_for(max_order, ref),
+        limits.append({"name": "max order", "usd": max_order, "per": ref, "shares": _fit_units(max_order, ref),
                        "how": "%s / %s" % (money(max_order), _price(ref))})
-    limits.append({"name": "cash", "usd": available, "per": ref, "shares": shares_for(available, ref),
+    limits.append({"name": "cash", "usd": available, "per": ref, "shares": _fit_units(available, ref),
                    "how": "%s = %s / %s" % (cash_note, money(available), _price(ref))})
 
     qty = max(0, min(l["shares"] for l in limits))
@@ -386,37 +414,39 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
         l["binds"] = l["name"] == bound[0]
     cost = round(qty * ref, 2)
     loss = round(qty * risk_c / 100.0, 2)
+    min_order = _cfg_val(c, "min_order_inr", "min_order_usd") or 0
     refusal = None
     if qty == 0:
         if bound[0] == "max loss":
-            refusal = ("one share risks %s (entry %s minus stop %s), more than your %s max loss per trade. "
-                       "No order. Skip this trade, or plan a closer stop with trader-exit."
-                       % (money(risk), _price(ref), _price(stop), money(max_loss)))
+            refusal = ("%d unit(s) risks %s, more than your %s max loss per trade. No order."
+                       % (lot_size, money(lot_size * risk), money(max_loss)))
         else:
-            refusal = ("one share of %s costs %s, more than your %s limit (%s). No order."
-                       % (sym, money(ref), bound[0], limits[[l["name"] for l in limits].index(bound[0])]["how"]))
+            refusal = ("%d unit(s) of %s costs %s, more than your %s limit (%s). No order."
+                       % (lot_size, sym, money(lot_size * ref), bound[0],
+                          limits[[l["name"] for l in limits].index(bound[0])]["how"]))
     elif _f(c.get("min_reward_risk")) and reward_c < _f(c["min_reward_risk"]) * risk_c - EPS:
         refusal = ("reward:risk %.2f (target %s, entry %s, stop %s) is under your minimum %s, so trader-risk "
-                   "would block it. No order. Skip it, or make a new plan with trader-exit."
+                   "would block it. No order."
                    % (reward_c / float(risk_c), _price(target), _price(ref), _price(stop), _num(c["min_reward_risk"])))
-    elif cost < float(c.get("min_order_usd") or 0) - 0.005:
-        refusal = ("%d share%s of %s is %s, under your %s minimum order. No order."
-                   % (qty, "" if qty == 1 else "s", sym, money(cost), money(c["min_order_usd"])))
+    elif cost < float(min_order) - 0.005:
+        refusal = ("%d units of %s is %s, under your %s minimum order. No order."
+                   % (qty, sym, money(cost), money(min_order)))
     return {
         "symbol": sym, "side": "buy", "setup": plan.get("setup", ""), "date": plan.get("date"),
         "entry_time": plan.get("entry_time", ""), "entry_plan": round_cent(entry_plan),
         "entry": ref, "entry_from": ref_from, "stop": stop, "target": target,
         "risk_per_share": risk, "reward_risk": round(reward_c / float(risk_c), 2),
         "stop_label": plan.get("stop_label", ""), "target_label": plan.get("target_label", ""),
-        "budget": budget, "cash_buffer_pct": buf_pct, "cash_buffer": cash_buffer, "cash_available": available,
-        "max_loss_per_trade_usd": max_loss, "limits": limits, "qty": qty, "bound_by": bound[0],
-        "cost": cost, "max_loss": loss, "flat_by": plan.get("flat_by") or c.get("flat_by"),
+        "budget": budget_val, "cash_buffer_pct": buf_pct, "cash_buffer": cash_buffer, "cash_available": available,
+        "max_loss_per_trade_usd": max_loss, "limits": limits, "qty": qty, "lot_size": lot_size,
+        "lots": (qty // lot_size) if lot_size > 1 else qty,
+        "bound_by": bound[0], "cost": cost, "max_loss": loss, "flat_by": plan.get("flat_by") or c.get("flat_by"),
         "order_type": "limit" if limit is not None else "market", "refusal": refusal,
     }
 
 
 def bracket_order(s):
-    """The one proposed order, Alpaca place_stock_order fields (strings) plus why and plan."""
+    """The one proposed paper order plus why and plan."""
     if s["refusal"] or s["qty"] <= 0:
         return None
     o = {"symbol": s["symbol"], "side": "buy", "qty": str(int(s["qty"])), "type": s["order_type"],
@@ -424,7 +454,7 @@ def bracket_order(s):
     if s["order_type"] == "limit":
         o["limit_price"] = _price(s["entry"])
     setup = SETUP_WORDS.get(s["setup"], s["setup"] or "day trade")
-    why = ("%s on %s: %d shares, bound by your %s (%d x %s = %s at the stop)"
+    why = ("%s on %s: %d qty, bound by your %s (%d x %s = %s at the stop)"
            % (setup, s["symbol"], s["qty"], {"max loss": "%s max loss per trade" % money(s["max_loss_per_trade_usd"] or 0),
                                              "position cap": "position cap", "max order": "max order",
                                              "cash": "cash after the buffer"}[s["bound_by"]],
@@ -444,6 +474,7 @@ def bracket_order(s):
 def plan_report(s, order, notes=()):
     lines = []
     setup = SETUP_WORDS.get(s["setup"], s["setup"] or "setup")
+    tz_lbl = "IST" if MARKET == "NSE" else "New York"
     lines.append("%s buy, %s, entry %s%s" % (s["symbol"], setup, _price(s["entry_plan"]),
                                             (" at " + s["entry_time"]) if s["entry_time"] else ""))
     lines.append("Stop %s%s. Target %s%s." % (_price(s["stop"]), (": " + s["stop_label"]) if s["stop_label"] else "",
@@ -453,35 +484,33 @@ def plan_report(s, order, notes=()):
         lines.append(n)
     src = {"plan": "the plan's entry", "price": "the latest price, above the plan's entry",
            "limit": "your limit price"}[s["entry_from"]]
-    lines.append("Sized at %s (%s). Risk %s a share (entry %s minus stop %s). Reward:risk %.2f."
-                 % (_price(s["entry"]), src, _price(s["risk_per_share"]), _price(s["entry"]), _price(s["stop"]),
-                    s["reward_risk"]))
+    lines.append("Sized at %s (%s). Risk %s per unit. Reward:risk %.2f."
+                 % (_price(s["entry"]), src, _price(s["risk_per_share"]), s["reward_risk"]))
     lines.append("")
-    lines.append("Limits (whole shares; the smallest one wins):")
+    lines.append("Limits (lot_size=%d; the smallest one wins):" % s.get("lot_size", 1))
     for l in s["limits"]:
-        lines.append("  %-13s %-58s %3d shares%s" % (l["name"], l["how"], l["shares"],
-                                                      "  <- binds" if l["binds"] else ""))
+        lines.append("  %-13s %-58s %3d qty%s" % (l["name"], l["how"], l["shares"],
+                                                    "  <- binds" if l["binds"] else ""))
     lines.append("")
     if order is None:
         lines.append("No order: " + s["refusal"])
-        lines.append("Education and tooling, not financial advice.")
+        lines.append("Education and paper-trading tooling only, not financial advice.")
         return "\n".join(lines)
-    lines.append("Size: %d shares of %s = %s at %s. Max loss at the stop: %d x %s = %s."
+    lines.append("Size: %d qty of %s = %s at %s. Max loss at the stop: %d x %s = %s."
                  % (s["qty"], s["symbol"], money(s["cost"]), _price(s["entry"]), s["qty"],
                     _price(s["risk_per_share"]), money(s["max_loss"])))
     lines.append("A stop is an order, not a promise: in a fast market it can fill below %s." % _price(s["stop"]))
     lines.append("")
-    lines.append("Proposed bracket order (place_stock_order arguments, nothing has been placed):")
+    lines.append("Proposed paper bracket order (nothing has been placed):")
     how = "limit %s" % order["limit_price"] if order["type"] == "limit" else "market"
     lines.append("  buy %s %s, %s, day, take-profit %s, stop-loss %s"
                  % (order["qty"], order["symbol"], how, order["take_profit_limit_price"],
                     order["stop_loss_stop_price"]))
     if s["flat_by"]:
-        lines.append("Flat by %s New York: anything still open then gets closed (trader-alerts rings, "
-                     "trader-broker flatten)." % s["flat_by"])
+        lines.append("Flat by %s %s: anything still open then gets closed." % (s["flat_by"], tz_lbl))
     lines.append("")
-    lines.append("Next: trader-risk checks it, then trader-broker asks you yes or no.")
-    lines.append("Education and tooling, not financial advice.")
+    lines.append("Next: trader-risk checks it, then paper-trading ticket confirmation.")
+    lines.append("Education and paper-trading tooling only, not financial advice.")
     return "\n".join(lines)
 
 

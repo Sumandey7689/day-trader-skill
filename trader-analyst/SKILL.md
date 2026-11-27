@@ -16,6 +16,8 @@ argument-hint: "[tickers]"
 
 # trader-analyst
 
+> **NSE / India Scope Note:** `facts.py` queries **US SEC EDGAR** filings (`sec.gov`). It supports US-listed ADRs of Indian companies (e.g., `INFY`, `WIT`, `HDB`, `IBN`) and US macro bellwethers, **not** domestic NSE `.NS` tickers (like `RELIANCE.NS` or `^NSEI`). For Indian NIFTY 50 constituents' quarterly results or event catalysts, combine `/trader-news` with official NSE/BSE corporate filings, or paste an earnings release/transcript directly here for summarization.
+
 Earnings move stocks more than anything else on the calendar, and the press
 release is written to put the best number first. This skill reads the numbers
 the company actually filed with the SEC, lines them up quarter by quarter, and

@@ -1,0 +1,18 @@
+{
+  "source": "Offline Test Fixture (NSE Option Chain Schema)",
+  "timestamp_ist": "2026-11-26 15:25:00+05:30",
+  "live_status": "OFFLINE TEST FIXTURE",
+  "spot": 25884.5,
+  "rows": [
+    {"strike": 25800, "type": "CE", "expiry": "2026-12-01", "ltp": 198.5, "bid": 197.0, "ask": 199.5, "oi": 2450000, "change_oi": -120000, "volume": 1850000, "iv": 15.2},
+    {"strike": 25800, "type": "PE", "expiry": "2026-12-01", "ltp": 105.0, "bid": 104.0, "ask": 106.0, "oi": 5820000, "change_oi": 910000, "volume": 4120000, "iv": 16.4},
+    {"strike": 25850, "type": "CE", "expiry": "2026-12-01", "ltp": 162.0, "bid": 161.0, "ask": 163.0, "oi": 3100000, "change_oi": 85000, "volume": 2950000, "iv": 15.4},
+    {"strike": 25850, "type": "PE", "expiry": "2026-12-01", "ltp": 124.0, "bid": 123.0, "ask": 125.0, "oi": 4950000, "change_oi": 740000, "volume": 3850000, "iv": 16.1},
+    {"strike": 25900, "type": "CE", "expiry": "2026-12-01", "ltp": 128.0, "bid": 127.0, "ask": 129.0, "oi": 4450000, "change_oi": 320000, "volume": 5100000, "iv": 15.6},
+    {"strike": 25900, "type": "PE", "expiry": "2026-12-01", "ltp": 145.0, "bid": 144.0, "ask": 146.0, "oi": 5150000, "change_oi": 820000, "volume": 4800000, "iv": 15.9},
+    {"strike": 25950, "type": "CE", "expiry": "2026-12-01", "ltp": 98.0, "bid": 97.0, "ask": 99.0, "oi": 4800000, "change_oi": 410000, "volume": 4200000, "iv": 15.3},
+    {"strike": 25950, "type": "PE", "expiry": "2026-12-01", "ltp": 169.0, "bid": 168.0, "ask": 170.0, "oi": 2900000, "change_oi": 150000, "volume": 2100000, "iv": 16.0},
+    {"strike": 26000, "type": "CE", "expiry": "2026-12-01", "ltp": 74.0, "bid": 73.0, "ask": 75.0, "oi": 6950000, "change_oi": 650000, "volume": 6100000, "iv": 15.1},
+    {"strike": 26000, "type": "PE", "expiry": "2026-12-01", "ltp": 202.0, "bid": 200.5, "ask": 203.5, "oi": 2100000, "change_oi": -80000, "volume": 1200000, "iv": 16.5}
+  ]
+}
