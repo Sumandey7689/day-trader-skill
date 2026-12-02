@@ -51,6 +51,7 @@ from paper import (
     enter_paper_trade,
     exit_paper_trade,
     load_ledger,
+    resolve_effective_config,
     run_historical_backtest,
 )
 from smc import analyze_smc
@@ -211,10 +212,30 @@ def _select_best_strike_and_plan(
     }
 
 
+def _sr_blocker_reason(direction, ref_prices, sr_maps, tgt_pts, min_rr):
+    """Return blocker text if nearest S&R obstructs target at live spot or closed 5m candle."""
+    key, label, op_dir = (
+        ("resistances", "Overhead resistance", 1)
+        if direction == "CALL"
+        else ("supports", "Support", -1)
+    )
+    for px, sr_map in zip(ref_prices, sr_maps):
+        levels = (sr_map or {}).get(key) or []
+        if not levels:
+            continue
+        lvl = levels[0]
+        dist = (lvl - px) * op_dir
+        if 0 < dist < tgt_pts * 0.85:
+            spot_target = round(px + tgt_pts * op_dir, 2)
+            return f"{label} at {lvl} blocks 1:{min_rr:.0f} R:R target {spot_target} from {px}."
+    return None
+
+
 def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
     """Combine 1h/15m/5m SMC, EMA 5/26, VWAP, RSI, Volume, S&R, Option Chain & Risk Gates."""
     now_ist = to_ist(now_utc)
     date_str = now_ist.date().isoformat()
+    eff_cfg = resolve_effective_config(cfg, date_str)
     mkt = market_status(now_utc)
 
     bars_5m = bundle["bars_5m"]
@@ -245,13 +266,13 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
 
     # Daily paper risk gates
     ledger = load_ledger()
-    daily_summ = daily_summary(ledger, date_str, config=cfg)
-    can_trade, gate_reason = can_take_new_trade(ledger, date_str, config=cfg)
+    daily_summ = daily_summary(ledger, date_str, config=eff_cfg)
+    can_trade, gate_reason = can_take_new_trade(ledger, date_str, config=eff_cfg)
 
     # Window check
     hhmm = now_ist.strftime("%H:%M")
-    start_w = cfg.get("no_entries_before", "09:30")
-    end_w = cfg.get("no_entries_after", "15:00")
+    start_w = eff_cfg.get("no_entries_before", "09:30")
+    end_w = eff_cfg.get("no_entries_after", "15:00")
     in_window = mkt["open"] and (start_w <= hhmm <= end_w)
 
     # Confluence scoring (Bullish CALL vs Bearish PUT)
@@ -345,6 +366,13 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
         or (ind_15m["ema_bias"].startswith("BULLISH") and ind_5m["ema_bias"].startswith("BEARISH"))
         or (ind_15m["ema_bias"].startswith("BEARISH") and ind_5m["ema_bias"].startswith("BULLISH"))
     )
+    if ind_1h.get("available") and ind_1h.get("ema5") and ind_1h.get("ema26"):
+        bull_1h = ind_1h["ema5"] > ind_1h["ema26"] and smc_1h.get("trend") != "BEARISH"
+        bear_1h = ind_1h["ema5"] < ind_1h["ema26"] and smc_1h.get("trend") != "BULLISH"
+        if ind_15m["ema_bias"].startswith("BULLISH") and not bull_1h:
+            htf_conflict = True
+        elif ind_15m["ema_bias"].startswith("BEARISH") and not bear_1h:
+            htf_conflict = True
 
     candidate_dir = None
     if bull_score >= 4 and bull_score - bear_score >= 3 and not htf_conflict:
@@ -366,16 +394,22 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
 
     weekly_exp = next_weekly_expiry(now_ist.date())
     monthly_exp = next_monthly_expiry(now_ist.date())
-    min_rr = float(cfg.get("min_reward_risk", 3.0))
+    min_rr = float(eff_cfg.get("min_reward_risk", 3.0))
+
+    if candidate_dir and rsi5 is not None:
+        if candidate_dir == "CALL" and not (52.0 <= rsi5 <= 72.0):
+            blockers.append(f"5m RSI(14)={rsi5:.1f} outside CALL momentum band (52-72).")
+        elif candidate_dir == "PUT" and not (28.0 <= rsi5 <= 48.0):
+            blockers.append(f"5m RSI(14)={rsi5:.1f} outside PUT momentum band (28-48).")
 
     trade_plan = None
     final_signal = "HOLD"
 
     if candidate_dir and not blockers:
         atr5 = ind_5m.get("atr14") or 15.0
-        lot_size = int(cfg.get("lot_size", 65))
-        max_loss_trade = float(cfg.get("max_loss_per_trade_inr", 300))
-        target_trade = float(cfg.get("target_per_trade_inr") or cfg.get("daily_profit_target_inr", 1000))
+        lot_size = int(eff_cfg.get("lot_size", 65))
+        max_loss_trade = float(eff_cfg.get("max_loss_per_trade_inr", 300))
+        target_trade = float(eff_cfg.get("target_per_trade_inr") or eff_cfg.get("daily_profit_target_inr", 1000))
         max_spot_sl = round(max_loss_trade / (0.50 * lot_size), 2) if lot_size > 0 else 12.0
         target_spot_pts = round(target_trade / (0.50 * lot_size), 2) if lot_size > 0 else 30.77
         spot_entry = bars_5m[-1]["close"]
@@ -390,13 +424,6 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
             spot_risk = round(spot_entry - spot_sl, 2)
             tgt_pts = max(round(spot_risk * min_rr, 2), target_spot_pts)
             spot_target = round(spot_entry + tgt_pts, 2)
-            # Check nearby resistance isn't blocking < target
-            if sr.get("resistances"):
-                r1 = sr["resistances"][0]
-                if r1 > spot_entry and (r1 - spot_entry) < tgt_pts * 0.85:
-                    blockers.append(
-                        f"Overhead resistance at {r1} blocks 1:{min_rr:.0f} R:R target {spot_target} from {spot_entry}."
-                    )
         else:
             sl_dist_cand = min(max(atr5 * 1.1, 6.0), max_spot_sl)
             sl_cand = spot_entry + sl_dist_cand
@@ -408,16 +435,15 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
             spot_risk = round(spot_sl - spot_entry, 2)
             tgt_pts = max(round(spot_risk * min_rr, 2), target_spot_pts)
             spot_target = round(spot_entry - tgt_pts, 2)
-            if sr.get("supports"):
-                s1 = sr["supports"][0]
-                if s1 < spot_entry and (spot_entry - s1) < tgt_pts * 0.85:
-                    blockers.append(
-                        f"Support at {s1} blocks 1:{min_rr:.0f} R:R target {spot_target} from {spot_entry}."
-                    )
+
+        sr_closed = support_resistance(bars_5m, bars_15m, bars_1d=bars_1d, current_price=spot_entry)
+        sr_blk = _sr_blocker_reason(candidate_dir, [spot_entry, spot], [sr_closed, sr], tgt_pts, min_rr)
+        if sr_blk:
+            blockers.append(sr_blk)
 
         if not blockers:
             plan = _select_best_strike_and_plan(
-                candidate_dir, spot, spot_entry, spot_sl, spot_target, weekly_exp, oc_data, cfg
+                candidate_dir, spot, spot_entry, spot_sl, spot_target, weekly_exp, oc_data, eff_cfg
             )
             if plan.get("qualified"):
                 trade_plan = plan
@@ -688,6 +714,9 @@ def format_whatsapp_bt_exit(t, lot_size=65, delta_proxy=0.50):
     if reason == "STOP_LOSS":
         header = f"🔴🛑 *STOP LOSS HIT — EXIT {opt_label}*"
         action = "Exit now and protect capital."
+    elif reason == "TRAIL_SL":
+        header = f"🟢🔒 *TRAILING SL HIT — PROFIT LOCKED ({opt_label})*"
+        action = "Trailing stop hit after locking gains."
     elif reason == "TARGET":
         header = f"✅🎯 *TARGET HIT — BOOK {opt_label}*"
         action = "Book profit now!"
@@ -742,6 +771,9 @@ def format_whatsapp_paper_exit(closed_tr):
     if reason == "STOP_LOSS":
         header = f"🔴🛑 *STOP LOSS HIT — EXIT {opt_label}*"
         action = "Exit now and protect capital."
+    elif reason == "TRAIL_SL":
+        header = f"🟢🔒 *TRAILING SL HIT — PROFIT LOCKED ({opt_label})*"
+        action = "Trailing stop hit after locking gains."
     elif reason == "TARGET":
         header = f"✅🎯 *TARGET HIT — BOOK {opt_label}*"
         action = "Book profit now!"
@@ -784,6 +816,13 @@ def format_whatsapp_paper_milestone(m_info):
     _, opt_label = _ce_pe_badge(tr["direction"])
     m_pts = int(m_info["milestone_pts"])
     parts_lbl = ", ".join(f"+{p}" for p in (m_info.get("parts_crossed") or [m_pts]))
+    trailed = m_info.get("trailed_to_sl")
+    locked = int(m_info.get("locked_pts") or 0)
+    if trailed is not None:
+        lock_note = "Breakeven" if locked == 0 else f"+{locked} pts locked"
+        action_line = f"Action: SL auto-trailed to *₹{trailed:,.2f}* ({lock_note})."
+    else:
+        action_line = f"Action: Book partial profit or trail SL toward Entry ₹{tr['entry_price']:,.2f}."
     lines = [
         f"✅📈 *PART {m_info['part_index']} HIT ({parts_lbl} pts) — {opt_label}*",
         f"Time: {_fmt_ist_human(m_info['time_ist'])}",
@@ -795,7 +834,7 @@ def format_whatsapp_paper_milestone(m_info):
         f"Current LTP: *₹{m_info['current_ltp']:,.2f}* (+₹{m_info['pts_gain']:.2f} | P&L: +₹{m_info['unrealized_pnl_inr']:,.2f})",
         f"Stop Loss: ₹{tr['stop_loss']:,.2f} | Final Target: ₹{tr['target']:,.2f}",
         "",
-        f"Action: Book partial profit or trail SL toward Entry ₹{tr['entry_price']:,.2f}.",
+        action_line,
     ]
     return "\n".join(lines)
 
@@ -818,8 +857,10 @@ def _extract_open_contract_ltp(open_t, oc_data):
     return float(contract["ltp"])
 
 
-def check_paper_option_milestones(oc_data, now_ist, step_pts=10.0, ledger_path=LEDGER_PATH):
-    """Detect newly hit +10 pt milestone parts on an OPEN paper option trade without duplicates."""
+def check_paper_option_milestones(
+    oc_data, now_ist, step_pts=10.0, ledger_path=LEDGER_PATH, trail_on_milestone=True
+):
+    """Detect newly hit +10 pt milestones on an OPEN option trade and auto-trail SL."""
     ledger = load_ledger(ledger_path)
     open_t = next((t for t in reversed(ledger.get("trades") or []) if t.get("status") == "OPEN"), None)
     cur_ltp = _extract_open_contract_ltp(open_t, oc_data)
@@ -840,6 +881,16 @@ def check_paper_option_milestones(oc_data, now_ist, step_pts=10.0, ledger_path=L
     crossed = list(range(last_notified + step, reached + 1, step))
     open_t["last_milestone_pts"] = reached
     open_t["milestones_hit"] = sorted(set(list(open_t.get("milestones_hit") or []) + crossed))
+
+    prev_sl = float(open_t["stop_loss"])
+    trailed_to_sl = None
+    locked_pts = reached - step
+    if trail_on_milestone:
+        new_sl = round(entry + locked_pts, 2)
+        if new_sl > prev_sl:
+            open_t["stop_loss"] = new_sl
+            trailed_to_sl = new_sl
+
     write_json(ledger_path, ledger)
 
     qty = int(open_t.get("qty") or (int(open_t.get("lots", 1)) * int(open_t.get("lot_size", 65))))
@@ -854,6 +905,9 @@ def check_paper_option_milestones(oc_data, now_ist, step_pts=10.0, ledger_path=L
         "parts_crossed": crossed,
         "step_pts": step,
         "unrealized_pnl_inr": round(pts_gain * qty, 2),
+        "prev_stop_loss": prev_sl,
+        "trailed_to_sl": trailed_to_sl,
+        "locked_pts": locked_pts,
     }
 
 
@@ -868,7 +922,7 @@ def monitor_open_paper_trade(oc_data, now_ist, cfg, ledger_path=LEDGER_PATH):
     time_str = now_ist.strftime("%Y-%m-%d %H:%M")
     reason = None
     if cur_ltp <= float(open_t["stop_loss"]):
-        reason = "STOP_LOSS"
+        reason = "TRAIL_SL" if float(open_t["stop_loss"]) >= float(open_t["entry_price"]) else "STOP_LOSS"
     elif cur_ltp >= float(open_t["target"]):
         reason = "TARGET"
     elif hhmm >= str(cfg.get("flat_by", "15:15")):
@@ -1115,6 +1169,12 @@ def main(argv=None):
     p_ck = sub.add_parser("clock", help="Show IST clock, NSE session status, and expiries")
     p_ck.add_argument("--now")
     p_ck.add_argument("--json", action="store_true")
+
+    p_mon = sub.add_parser("monitor", help="Fast live option-chain check for any OPEN paper trade")
+    p_mon.add_argument("--config", default="trader/config.json")
+    p_mon.add_argument("--option-chain", help="Path to option chain snapshot")
+    p_mon.add_argument("--notify-on-signal", action="store_true", help="Notify WhatsApp on milestone/SL/Target exit")
+    p_mon.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
 
@@ -1371,6 +1431,42 @@ def main(argv=None):
                 else:
                     wp_res = bt["whatsapp_status"]
                     print(f"WhatsApp: {'SENT to ' + str(wp_res.get('recipient')) if wp_res.get('ok') else 'FAILED - ' + str(wp_res.get('error'))}")
+        return 0
+
+    if args.cmd == "monitor":
+        now_ist = to_ist(utc_now())
+        ledger = load_ledger(LEDGER_PATH)
+        open_t = next((t for t in reversed(ledger.get("trades") or []) if t.get("status") == "OPEN"), None)
+        if not open_t:
+            print(json.dumps({"open": False}) if args.json else "No open paper trade.")
+            return 0
+        weekly_exp = next_weekly_expiry(now_ist.date())
+        oc_data = analyze_option_chain(
+            None,
+            target_expiry=weekly_exp,
+            option_chain_path=args.option_chain,
+            now_ist=now_ist,
+            risk_free_rate=float(cfg.get("risk_free_rate", 0.065)),
+        )
+        closed_tr, cur_ltp = monitor_open_paper_trade(oc_data, now_ist, cfg)
+        milestone_hit = None
+        if not closed_tr and cur_ltp is not None:
+            milestone_hit = check_paper_option_milestones(
+                oc_data, now_ist, step_pts=float(cfg.get("milestone_step_pts", 10.0))
+            )
+        if args.notify_on_signal:
+            if closed_tr:
+                send_whatsapp(format_whatsapp_paper_exit(closed_tr))
+            elif milestone_hit:
+                send_whatsapp(format_whatsapp_paper_milestone(milestone_hit))
+        if args.json:
+            print(json.dumps({"open": closed_tr is None, "ltp": cur_ltp, "exit": closed_tr, "milestone": milestone_hit}, indent=2, default=str))
+        elif closed_tr:
+            print(f"Auto-Paper EXIT ({closed_tr['exit_reason']}): {closed_tr['contract']} @ ₹{closed_tr['exit_price']}")
+        elif milestone_hit:
+            print(f"Auto-Paper PART {milestone_hit['part_index']} HIT (+{milestone_hit['milestone_pts']} pts): {open_t['contract']} @ ₹{milestone_hit['current_ltp']}")
+        else:
+            print(f"Monitor OPEN {open_t['contract']}: LTP ₹{cur_ltp} | Entry ₹{open_t['entry_price']} | SL ₹{open_t['stop_loss']} | Target ₹{open_t['target']}")
         return 0
 
     if args.cmd == "paper":

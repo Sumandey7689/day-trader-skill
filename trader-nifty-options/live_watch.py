@@ -39,7 +39,7 @@ from nifty_options import (
 )
 from nse_core import format_inr, load_config, next_weekly_expiry, to_ist, trading_day, utc_now
 from option_chain import _get_dhan_credentials, analyze_option_chain
-from paper import LEDGER_PATH, PaperError, daily_summary, enter_paper_trade, load_ledger
+from paper import LEDGER_PATH, PaperError, daily_summary, enter_paper_trade, load_ledger, resolve_effective_config
 from whatsapp_notify import send_whatsapp
 
 
@@ -47,6 +47,7 @@ def run_tick(cfg, dry_run=False, send_morning=False):
     """Run one 5-minute watch cycle and return (status_label, should_continue)."""
     now_utc = utc_now()
     now_ist = to_ist(now_utc)
+    cfg = resolve_effective_config(cfg, now_ist.date().isoformat())
     hhmm = now_ist.strftime("%H:%M")
     is_td, td_reason = trading_day(now_ist.date())
 
@@ -195,7 +196,9 @@ def main(argv=None):
 
         if args.once or not cont:
             break
-        time.sleep(max(30, args.interval))
+        has_open = any(t.get("status") == "OPEN" for t in (load_ledger(LEDGER_PATH).get("trades") or []))
+        sleep_s = 30 if has_open else max(30, args.interval)
+        time.sleep(sleep_s)
 
     return 0
 

@@ -29,8 +29,18 @@ def load_ledger(path=LEDGER_PATH):
     return data
 
 
+def resolve_effective_config(config=None, date_str=None):
+    """Merge any date-specific daily_overrides (e.g. max_trades_per_day) into config."""
+    base = dict(config or load_config())
+    if date_str:
+        ov = (base.get("daily_overrides") or {}).get(date_str)
+        if isinstance(ov, dict):
+            base.update(ov)
+    return base
+
+
 def daily_summary(ledger, date_str, config=None):
-    cfg = config or load_config()
+    cfg = resolve_effective_config(config, date_str)
     day_trades = [t for t in ledger.get("trades", []) if t.get("date") == date_str]
     closed = [t for t in day_trades if t.get("status") == "CLOSED"]
     open_trades = [t for t in day_trades if t.get("status") == "OPEN"]
@@ -88,12 +98,12 @@ def enter_paper_trade(
     ledger_path=LEDGER_PATH,
     config=None,
 ):
-    cfg = config or load_config()
     now_ist = to_ist(utc_now())
     if not date_str:
         date_str = now_ist.date().isoformat()
     if not time_ist:
         time_ist = now_ist.strftime("%Y-%m-%d %H:%M")
+    cfg = resolve_effective_config(config, date_str)
 
     if not cfg.get("paper", True) or cfg.get("allow_live_execution", False):
         raise PaperError("Safety block: paper mode must stay enabled; automatic live execution is prohibited.")
@@ -273,12 +283,14 @@ def run_historical_backtest(
                 hit_exit = None
                 if active_trade["direction"] == "CALL":
                     if b["low"] <= active_trade["spot_sl"]:
-                        hit_exit = (active_trade["spot_sl"], "STOP_LOSS")
+                        reason = "TRAIL_SL" if active_trade["spot_sl"] >= active_trade["spot_entry"] else "STOP_LOSS"
+                        hit_exit = (active_trade["spot_sl"], reason)
                     elif b["high"] >= active_trade["spot_target"]:
                         hit_exit = (active_trade["spot_target"], "TARGET")
                 else:
                     if b["high"] >= active_trade["spot_sl"]:
-                        hit_exit = (active_trade["spot_sl"], "STOP_LOSS")
+                        reason = "TRAIL_SL" if active_trade["spot_sl"] <= active_trade["spot_entry"] else "STOP_LOSS"
+                        hit_exit = (active_trade["spot_sl"], reason)
                     elif b["low"] <= active_trade["spot_target"]:
                         hit_exit = (active_trade["spot_target"], "TARGET")
 
@@ -301,6 +313,25 @@ def run_historical_backtest(
                     trades.append(active_trade)
                     day_pnl_inr += est_inr
                     active_trade = None
+                else:
+                    # Trail SL to breakeven at +10 option-pt move (~20 spot pts) and lock +10 pts per subsequent part
+                    trail_step_spot = (10.0 / delta_proxy) if delta_proxy > 0 else 20.0
+                    fav = (
+                        b["high"] - active_trade["spot_entry"]
+                        if active_trade["direction"] == "CALL"
+                        else active_trade["spot_entry"] - b["low"]
+                    )
+                    if fav >= trail_step_spot:
+                        parts_k = int(fav // trail_step_spot)
+                        lock_spot = (parts_k - 1) * trail_step_spot
+                        if active_trade["direction"] == "CALL":
+                            active_trade["spot_sl"] = round(
+                                max(active_trade["spot_sl"], active_trade["spot_entry"] + lock_spot), 2
+                            )
+                        else:
+                            active_trade["spot_sl"] = round(
+                                min(active_trade["spot_sl"], active_trade["spot_entry"] - lock_spot), 2
+                            )
                 continue
 
             if day_trade_count >= max_trades_day:

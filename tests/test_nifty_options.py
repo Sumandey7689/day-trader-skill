@@ -291,34 +291,102 @@ class TestSignalPaperAndLimits(unittest.TestCase):
                 {"available": True, "contracts": {"25650_PE": {"ltp": 149.60}}}, now_ist, ledger_path=led_path
             ))
 
-            # +11 pts -> hits Part 1 (+10 pts) once
+            # +11 pts -> hits Part 1 (+10 pts) once and auto-trails SL to breakeven (entry 144.60)
             m1 = nifty_options.check_paper_option_milestones(
                 {"available": True, "contracts": {"25650_PE": {"ltp": 155.60}}}, now_ist, ledger_path=led_path
             )
             self.assertIsNotNone(m1)
             self.assertEqual(m1["milestone_pts"], 10)
             self.assertEqual(m1["part_index"], 1)
+            self.assertEqual(m1["trailed_to_sl"], 144.60)
             msg1 = nifty_options.format_whatsapp_paper_milestone(m1)
             self.assertIn("PART 1 HIT", msg1)
             self.assertIn("154.60", msg1)
+            self.assertIn("auto-trailed", msg1)
 
             # Repeat at +12 pts -> no duplicate alert
             self.assertIsNone(nifty_options.check_paper_option_milestones(
                 {"available": True, "contracts": {"25650_PE": {"ltp": 156.60}}}, now_ist, ledger_path=led_path
             ))
 
-            # +23 pts -> hits Part 2 (+20 pts)
+            # +23 pts -> hits Part 2 (+20 pts) and locks +10 pts (SL -> 154.60)
             m2 = nifty_options.check_paper_option_milestones(
                 {"available": True, "contracts": {"25650_PE": {"ltp": 167.60}}}, now_ist, ledger_path=led_path
             )
             self.assertIsNotNone(m2)
             self.assertEqual(m2["milestone_pts"], 20)
             self.assertEqual(m2["parts_crossed"], [20])
+            self.assertEqual(m2["trailed_to_sl"], 154.60)
+
+            # Pullback to 154.00 triggers TRAIL_SL exit locking profit instead of STOP_LOSS
+            closed_trail, _ = nifty_options.monitor_open_paper_trade(
+                {"available": True, "contracts": {"25650_PE": {"ltp": 154.00}}}, now_ist, cfg, ledger_path=led_path
+            )
+            self.assertIsNotNone(closed_trail)
+            self.assertEqual(closed_trail["exit_reason"], "TRAIL_SL")
+            self.assertGreater(closed_trail["pnl_inr"], 0.0)
+            self.assertIn("TRAILING SL HIT", nifty_options.format_whatsapp_paper_exit(closed_trail))
+
+            # Re-open a fresh trade on next day to verify Target still overrides milestones
+            paper.enter_paper_trade(
+                "NIFTY 01DEC26 25650 PE", "PUT", 144.60, 130.82, 190.75,
+                lots=1, lot_size=65, date_str="2026-11-28", time_ist="2026-11-28 10:15",
+                ledger_path=led_path, config=cfg,
+            )
 
             # Final target hit (>=190.75) -> handled by exit, not partial milestone
             self.assertIsNone(nifty_options.check_paper_option_milestones(
                 {"available": True, "contracts": {"25650_PE": {"ltp": 191.00}}}, now_ist, ledger_path=led_path
             ))
+
+    def test_daily_overrides_and_overextended_rsi_and_sr_closed_candle_guards(self):
+        with tempfile.TemporaryDirectory() as td:
+            led_path = os.path.join(td, "paper_ledger.json")
+            cfg = dict(nse_core.DEFAULT_CONFIG)
+            cfg["daily_overrides"] = {
+                "2026-12-02": {"max_trades_per_day": 5, "max_daily_loss_inr": 4500}
+            }
+            eff_today = paper.resolve_effective_config(cfg, "2026-12-02")
+            eff_tomorrow = paper.resolve_effective_config(cfg, "2026-12-03")
+            self.assertEqual(eff_today["max_trades_per_day"], 5)
+            self.assertEqual(eff_today["max_daily_loss_inr"], 4500)
+            self.assertEqual(eff_tomorrow["max_trades_per_day"], 2)
+
+            # Build sharp downtrend so 5m RSI < 28 (overextended PUT) -> blocked
+            closes_dn = [26100.0 - i * 14.0 for i in range(60)]
+            bars_5m = _make_bars(closes_dn, start_ist="2026-11-26 09:15", step_min=5, base_vol=12000)
+            bars_15m = _make_bars([26100.0 - i * 25.0 for i in range(40)], start_ist="2026-11-25 09:15", step_min=15, base_vol=30000)
+            bars_1h = _make_bars([26200.0 - i * 40.0 for i in range(32)], start_ist="2026-11-20 09:15", step_min=60, base_vol=90000)
+            now_utc = nse_core.ist_to_utc(bars_5m[-1]["ist_dt"] + datetime.timedelta(minutes=5))
+            bundle = {
+                "source": "Synthetic Overextended Downtrend",
+                "live_status": "OFFLINE TEST",
+                "quote_timestamp_ist": bars_5m[-1]["ist_str"] + "+05:30",
+                "spot_price": bars_5m[-1]["close"] - 10.0,
+                "india_vix": 16.0,
+                "vix_timestamp_ist": bars_5m[-1]["ist_str"] + "+05:30",
+                "bars_5m": bars_5m,
+                "bars_15m": bars_15m,
+                "bars_1h": bars_1h,
+                "bars_1d": [],
+                "bees_5m": bars_5m,
+                "bees_15m": bars_15m,
+                "meta_5m": {},
+            }
+            oc_empty = {"available": False, "contracts": {}}
+            res = nifty_options.evaluate_signal(bundle, oc_empty, now_utc, eff_today, allow_closed=True)
+            self.assertEqual(res["signal"], "HOLD")
+            if res["candidate_direction"] == "PUT":
+                self.assertTrue(any("RSI" in b or "Support" in b for b in res["blockers"]))
+
+            # Closed-candle S&R helper blocks PUT if closed 5m candle sits just above support
+            sr_live = {"supports": [], "resistances": [25556.65]}
+            sr_closed = {"supports": [25556.65], "resistances": []}
+            blk = nifty_options._sr_blocker_reason(
+                "PUT", [25561.50, 25548.40], [sr_closed, sr_live], tgt_pts=40.0, min_rr=3.0
+            )
+            self.assertIsNotNone(blk)
+            self.assertIn("25556.65", blk)
 
 
 if __name__ == "__main__":
