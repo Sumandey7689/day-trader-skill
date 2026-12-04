@@ -344,13 +344,14 @@ class TestSignalPaperAndLimits(unittest.TestCase):
             led_path = os.path.join(td, "paper_ledger.json")
             cfg = dict(nse_core.DEFAULT_CONFIG)
             cfg["daily_overrides"] = {
-                "2026-12-02": {"max_trades_per_day": 5, "max_daily_loss_inr": 4500}
+                "2026-12-02": {"max_trades_per_day": 8, "max_daily_loss_inr": 4500}
             }
             eff_today = paper.resolve_effective_config(cfg, "2026-12-02")
             eff_tomorrow = paper.resolve_effective_config(cfg, "2026-12-03")
-            self.assertEqual(eff_today["max_trades_per_day"], 5)
+            self.assertEqual(eff_today["max_trades_per_day"], 8)
             self.assertEqual(eff_today["max_daily_loss_inr"], 4500)
-            self.assertEqual(eff_tomorrow["max_trades_per_day"], 2)
+            self.assertEqual(eff_tomorrow["max_trades_per_day"], 5)
+            self.assertEqual(eff_tomorrow["max_daily_loss_inr"], 1000)
 
             # Build sharp downtrend so 5m RSI < 28 (overextended PUT) -> blocked
             closes_dn = [26100.0 - i * 14.0 for i in range(60)]

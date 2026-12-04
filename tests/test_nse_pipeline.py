@@ -68,14 +68,25 @@ class TestNSEPipelineIntegration(unittest.TestCase):
         self.assertEqual(res_bad["block"], 1)
         self.assertIn("reward:risk", " ".join(res_bad["results"][0]["reasons"]))
 
-        # Reject 3rd trade when 2 trades already placed today
-        state_2 = {
+        # Reject when daily loss limit (₹1,000) would be exceeded
+        state_loss = {
             "orders": [
                 {"symbol": "NIFTY 01DEC26 25850 CE", "side": "buy", "status": "placed", "date": "2026-11-26", "max_loss": 300, "kind": "entry"},
                 {"symbol": "NIFTY 01DEC26 25950 PE", "side": "buy", "status": "placed", "date": "2026-11-26", "max_loss": 300, "kind": "entry"},
             ]
         }
-        res_lim = check.check([order], cfg, state=state_2, now=now_utc, today="2026-11-26")
+        res_loss = check.check([order], cfg, state=state_loss, now=now_utc, today="2026-11-26")
+        self.assertEqual(res_loss["block"], 1)
+        self.assertIn("daily loss:", " ".join(res_loss["results"][0]["reasons"]))
+
+        # Reject 6th trade when max_trades_per_day (5) reached today (with daily loss room)
+        state_5 = {
+            "orders": [
+                {"symbol": f"NIFTY 01DEC26 258{i}0 CE", "side": "buy", "status": "placed", "date": "2026-11-26", "max_loss": 0, "kind": "entry"}
+                for i in range(5)
+            ]
+        }
+        res_lim = check.check([order], cfg, state=state_5, now=now_utc, today="2026-11-26")
         self.assertEqual(res_lim["block"], 1)
         self.assertIn("trades:", " ".join(res_lim["results"][0]["reasons"]))
 
