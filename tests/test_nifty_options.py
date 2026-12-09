@@ -129,6 +129,14 @@ class TestOptionChainAndNoFabrication(unittest.TestCase):
         self.assertGreater(c25900["vega"], 0.0)
         self.assertEqual(c25900["greeks_source"], "BSM_FROM_FEED_IV")
 
+    def test_totp_and_jwt_expiry_helpers(self):
+        import base64 as _b64
+        # RFC 6238 SHA1 test vector ("12345678901234567890" base32 = GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ)
+        self.assertEqual(option_chain._compute_totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", ts=59), "287082")
+        payload = _b64.urlsafe_b64encode(b'{"exp":1800000000}').decode().rstrip("=")
+        self.assertEqual(option_chain._jwt_expiry_epoch(f"hdr.{payload}.sig"), 1800000000.0)
+        self.assertIsNone(option_chain._jwt_expiry_epoch("bad"))
+
 
 class TestSignalPaperAndLimits(unittest.TestCase):
     def test_paper_ledger_limits_1_to_3_rr_2_trades_and_1000_target(self):

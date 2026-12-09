@@ -9,11 +9,17 @@ Strict anti-fabrication guarantee:
   spot, strike, and expiry are present in the feed.
 """
 
+import base64
 import csv
 import datetime
+import hashlib
+import hmac
 import json
 import math
 import os
+import struct
+import time
+import urllib.parse
 import urllib.request
 
 from nse_core import to_ist, utc_now
@@ -170,24 +176,122 @@ def _load_option_chain_file(path):
     }
 
 
+def _compute_totp(secret, ts=None):
+    """Return 6-digit RFC 6238 TOTP string from a base32 secret without third-party libs."""
+    clean = str(secret or "").strip().replace(" ", "").upper()
+    pad = "=" * ((8 - len(clean) % 8) % 8)
+    key = base64.b32decode(clean + pad)
+    counter = int((time.time() if ts is None else ts) // 30)
+    h = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    offset = h[-1] & 0x0F
+    code = (struct.unpack(">I", h[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000
+    return f"{code:06d}"
+
+
+def _jwt_expiry_epoch(token):
+    """Decode `exp` claim from JWT payload without verifying signature."""
+    try:
+        parts = str(token or "").split(".")
+        if len(parts) < 2:
+            return None
+        b64 = parts[1] + "=" * ((4 - len(parts[1]) % 4) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(b64.encode("utf-8")).decode("utf-8"))
+        return float(payload.get("exp")) if payload.get("exp") is not None else None
+    except Exception:
+        return None
+
+
+def _renew_dhan_token(client_id, token):
+    """Extend an active DhanHQ v2 token by another 24 hours via /v2/RenewToken."""
+    req = urllib.request.Request(
+        "https://api.dhan.co/v2/RenewToken",
+        headers={"Accept": "application/json", "dhanClientId": client_id, "access-token": token},
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return (data.get("accessToken") or data.get("token") or (data.get("data") or {}).get("accessToken") or "").strip()
+
+
+def _generate_dhan_token_totp(client_id, pin, totp_secret):
+    """Generate a fresh 24-hour DhanHQ access token using client_id, PIN, and TOTP."""
+    qs = urllib.parse.urlencode({
+        "dhanClientId": client_id,
+        "pin": str(pin).strip(),
+        "totp": _compute_totp(totp_secret),
+    })
+    req = urllib.request.Request(
+        f"https://auth.dhan.co/app/generateAccessToken?{qs}",
+        data=b"",
+        headers={"Accept": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return (data.get("accessToken") or data.get("token") or (data.get("data") or {}).get("accessToken") or "").strip()
+
+
+def _dhan_creds_path():
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for cand in (os.path.join("trader", "dhan.json"), os.path.join(root_dir, "trader", "dhan.json")):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def _save_dhan_token(path, data, new_token):
+    data["access_token"] = new_token
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+
+
+def _ensure_fresh_dhan_token(client_id, token, pin="", totp_secret="", creds_path=None, creds_data=None):
+    """Auto-renew expiring tokens (< 2h left) and auto-regenerate expired tokens when PIN+TOTP exist."""
+    exp = _jwt_expiry_epoch(token) if token else None
+    now = time.time()
+    new_tok = ""
+    if token and exp and 0 < (exp - now) <= 7200:
+        try:
+            new_tok = _renew_dhan_token(client_id, token)
+        except Exception:
+            new_tok = ""
+    if (not new_tok) and ((not token) or (exp is not None and exp <= now + 60)):
+        if client_id and pin and totp_secret:
+            try:
+                new_tok = _generate_dhan_token_totp(client_id, pin, totp_secret)
+            except Exception:
+                new_tok = ""
+    if new_tok and creds_path and isinstance(creds_data, dict):
+        try:
+            _save_dhan_token(creds_path, creds_data, new_tok)
+        except Exception:
+            pass
+    return new_tok or token
+
+
 def _get_dhan_credentials():
     """Read DhanHQ client_id & access_token from environment or optional local trader/dhan.json."""
     client_id = os.environ.get("DHAN_CLIENT_ID", "").strip()
     token = os.environ.get("DHAN_ACCESS_TOKEN", "").strip()
-    if client_id and token:
-        return client_id, token
-    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for cand in (os.path.join("trader", "dhan.json"), os.path.join(root_dir, "trader", "dhan.json")):
-        if os.path.isfile(cand):
-            try:
-                with open(cand, encoding="utf-8") as fh:
-                    d = json.load(fh)
-                cid = str(d.get("client_id") or d.get("DHAN_CLIENT_ID") or "").strip()
-                tok = str(d.get("access_token") or d.get("DHAN_ACCESS_TOKEN") or "").strip()
-                if cid and tok:
-                    return cid, tok
-            except Exception:
-                pass
+    pin = os.environ.get("DHAN_PIN", "").strip()
+    totp_secret = os.environ.get("DHAN_TOTP_SECRET", "").strip()
+    if client_id and (token or (pin and totp_secret)):
+        tok = _ensure_fresh_dhan_token(client_id, token, pin=pin, totp_secret=totp_secret)
+        return client_id, tok
+    cand = _dhan_creds_path()
+    if cand:
+        try:
+            with open(cand, encoding="utf-8") as fh:
+                d = json.load(fh)
+            cid = str(d.get("client_id") or d.get("DHAN_CLIENT_ID") or "").strip()
+            tok = str(d.get("access_token") or d.get("DHAN_ACCESS_TOKEN") or "").strip()
+            p = str(d.get("pin") or d.get("DHAN_PIN") or "").strip()
+            sec = str(d.get("totp_secret") or d.get("DHAN_TOTP_SECRET") or "").strip()
+            if cid and (tok or (p and sec)):
+                fresh_tok = _ensure_fresh_dhan_token(cid, tok, pin=p, totp_secret=sec, creds_path=cand, creds_data=d)
+                return cid, fresh_tok
+        except Exception:
+            pass
     return "", ""
 
 
