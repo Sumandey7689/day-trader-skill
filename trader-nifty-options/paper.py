@@ -357,13 +357,6 @@ def run_historical_backtest(
 
             htf_bull = ind_15m["ema_bias"].startswith("BULLISH") and smc_15m["trend"] == "BULLISH"
             htf_bear = ind_15m["ema_bias"].startswith("BEARISH") and smc_15m["trend"] == "BEARISH"
-            if cur_1h and len(cur_1h) >= 20:
-                ind_1h = analyze_timeframe_indicators(cur_1h)
-                if ind_1h["ema5"] and ind_1h["ema26"]:
-                    if ind_1h["ema5"] < ind_1h["ema26"]:
-                        htf_bull = False
-                    if ind_1h["ema5"] > ind_1h["ema26"]:
-                        htf_bear = False
 
             rsi5 = ind_5m.get("rsi14") or 50.0
             atr5 = ind_5m.get("atr14") or 15.0
@@ -376,14 +369,14 @@ def run_historical_backtest(
             if (
                 htf_bull
                 and ind_5m["ema_bias"] == "BULLISH"
-                and 52.0 <= rsi5 <= 72.0
+                and 50.0 <= rsi5 <= 80.0
                 and (smc_5m["trend"] == "BULLISH" or smc_5m["in_bullish_ob"] or smc_5m["in_bullish_fvg"])
             ):
                 direction = "CALL"
             elif (
                 htf_bear
                 and ind_5m["ema_bias"] == "BEARISH"
-                and 28.0 <= rsi5 <= 48.0
+                and 20.0 <= rsi5 < 50.0
                 and (smc_5m["trend"] == "BEARISH" or smc_5m["in_bearish_ob"] or smc_5m["in_bearish_fvg"])
             ):
                 direction = "PUT"

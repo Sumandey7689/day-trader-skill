@@ -212,20 +212,21 @@ def _select_best_strike_and_plan(
     }
 
 
-def _sr_blocker_reason(direction, ref_prices, sr_maps, tgt_pts, min_rr):
-    """Return blocker text if nearest S&R obstructs target at live spot or closed 5m candle."""
+def _sr_blocker_reason(direction, ref_prices, sr_maps, tgt_pts, min_rr, spot_risk=None):
+    """Return blocker text if nearest S&R obstructs initial 2R/target runway at live spot or closed 5m candle."""
     key, label, op_dir = (
         ("resistances", "Overhead resistance", 1)
         if direction == "CALL"
         else ("supports", "Support", -1)
     )
+    min_clearance = min(tgt_pts * 0.85, spot_risk * 2.0) if spot_risk else (tgt_pts * 0.85)
     for px, sr_map in zip(ref_prices, sr_maps):
         levels = (sr_map or {}).get(key) or []
         if not levels:
             continue
         lvl = levels[0]
         dist = (lvl - px) * op_dir
-        if 0 < dist < tgt_pts * 0.85:
+        if 0 < dist < min_clearance:
             spot_target = round(px + tgt_pts * op_dir, 2)
             return f"{label} at {lvl} blocks 1:{min_rr:.0f} R:R target {spot_target} from {px}."
     return None
@@ -323,14 +324,12 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
     rsi5 = ind_5m.get("rsi14")
     rsi15 = ind_15m.get("rsi14")
     if rsi5 is not None:
-        if 52.0 <= rsi5 <= 72.0:
+        if 50.0 <= rsi5 <= 80.0:
             bull_reasons.append(f"5m RSI(14)={rsi5:.1f} bullish momentum")
-        elif 28.0 <= rsi5 <= 48.0:
+        elif 20.0 <= rsi5 < 50.0:
             bear_reasons.append(f"5m RSI(14)={rsi5:.1f} bearish momentum")
-        elif rsi5 > 75.0 or rsi5 < 25.0:
+        elif rsi5 > 80.0 or rsi5 < 20.0:
             unclear_flags.append(f"5m RSI(14)={rsi5:.1f} overextended")
-        else:
-            unclear_flags.append(f"5m RSI(14)={rsi5:.1f} neutral zone (48-52)")
 
     if smc_5m["trend"] == "BULLISH":
         bull_reasons.append("5m SMC structure BULLISH")
@@ -366,13 +365,6 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
         or (ind_15m["ema_bias"].startswith("BULLISH") and ind_5m["ema_bias"].startswith("BEARISH"))
         or (ind_15m["ema_bias"].startswith("BEARISH") and ind_5m["ema_bias"].startswith("BULLISH"))
     )
-    if ind_1h.get("available") and ind_1h.get("ema5") and ind_1h.get("ema26"):
-        bull_1h = ind_1h["ema5"] > ind_1h["ema26"] and smc_1h.get("trend") != "BEARISH"
-        bear_1h = ind_1h["ema5"] < ind_1h["ema26"] and smc_1h.get("trend") != "BULLISH"
-        if ind_15m["ema_bias"].startswith("BULLISH") and not bull_1h:
-            htf_conflict = True
-        elif ind_15m["ema_bias"].startswith("BEARISH") and not bear_1h:
-            htf_conflict = True
 
     candidate_dir = None
     if bull_score >= 4 and bull_score - bear_score >= 3 and not htf_conflict:
@@ -397,10 +389,10 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
     min_rr = float(eff_cfg.get("min_reward_risk", 3.0))
 
     if candidate_dir and rsi5 is not None:
-        if candidate_dir == "CALL" and not (52.0 <= rsi5 <= 72.0):
-            blockers.append(f"5m RSI(14)={rsi5:.1f} outside CALL momentum band (52-72).")
-        elif candidate_dir == "PUT" and not (28.0 <= rsi5 <= 48.0):
-            blockers.append(f"5m RSI(14)={rsi5:.1f} outside PUT momentum band (28-48).")
+        if candidate_dir == "CALL" and not (50.0 <= rsi5 <= 80.0):
+            blockers.append(f"5m RSI(14)={rsi5:.1f} outside CALL momentum band (50-80).")
+        elif candidate_dir == "PUT" and not (20.0 <= rsi5 < 50.0):
+            blockers.append(f"5m RSI(14)={rsi5:.1f} outside PUT momentum band (20-50).")
 
     trade_plan = None
     final_signal = "HOLD"
@@ -437,7 +429,9 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
             spot_target = round(spot_entry - tgt_pts, 2)
 
         sr_closed = support_resistance(bars_5m, bars_15m, bars_1d=bars_1d, current_price=spot_entry)
-        sr_blk = _sr_blocker_reason(candidate_dir, [spot_entry, spot], [sr_closed, sr], tgt_pts, min_rr)
+        sr_blk = _sr_blocker_reason(
+            candidate_dir, [spot_entry, spot], [sr_closed, sr], tgt_pts, min_rr, spot_risk=spot_risk
+        )
         if sr_blk:
             blockers.append(sr_blk)
 

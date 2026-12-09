@@ -389,6 +389,20 @@ class TestSignalPaperAndLimits(unittest.TestCase):
             self.assertIsNotNone(blk)
             self.assertIn("25556.65", blk)
 
+            # With ₹3,000 target (~92.3 pts), 2R clearance (30 pts for 15-pt risk) allows 35-pt runway & blocks 15-pt runway
+            sr_clear = {"supports": [], "resistances": [26035.0]}
+            sr_near = {"supports": [], "resistances": [26015.0]}
+            self.assertIsNone(
+                nifty_options._sr_blocker_reason(
+                    "CALL", [26000.0], [sr_clear], tgt_pts=92.31, min_rr=3.0, spot_risk=15.0
+                )
+            )
+            self.assertIsNotNone(
+                nifty_options._sr_blocker_reason(
+                    "CALL", [26000.0], [sr_near], tgt_pts=92.31, min_rr=3.0, spot_risk=15.0
+                )
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
