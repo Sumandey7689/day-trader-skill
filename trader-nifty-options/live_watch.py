@@ -169,8 +169,9 @@ def run_tick(cfg, dry_run=False, send_morning=False):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Continuous NSE NIFTY 50 Watch (09:15 to 15:15 IST)")
     ap.add_argument("--config", default="trader/config.json")
-    ap.add_argument("--interval", type=int, default=300, help="Check interval in seconds (default 300 = 5 min)")
+    ap.add_argument("--interval", type=int, default=180, help="Check interval in seconds (default 180 = 3 min)")
     ap.add_argument("--once", action="store_true", help="Run a single check and exit")
+    ap.add_argument("--daemon", action="store_true", help="Run continuously across Mon-Fri trading days (sleep off-hours/weekends/holidays)")
     ap.add_argument("--dry-run", action="store_true", help="Do not send WhatsApp messages")
     args = ap.parse_args(argv)
 
@@ -181,20 +182,54 @@ def main(argv=None):
     print("Press Ctrl+C anytime to stop.")
     print("=================================================================")
 
-    sent_morning = False
+    sent_morning_date = None
+    done_eod_date = None
+    logged_idle_state = None
     while True:
         now_ist = to_ist(utc_now())
+        d_str = now_ist.date().isoformat()
         hhmm = now_ist.strftime("%H:%M")
-        send_morning_now = (not sent_morning) and ("09:15" <= hhmm < "15:15")
+        eff_cfg = resolve_effective_config(cfg, d_str)
+        flat_hhmm = str(eff_cfg.get("flat_by", "15:15"))
+
+        if args.daemon:
+            is_td, td_reason = trading_day(now_ist.date())
+            if not is_td:
+                state = ("OFF_DAY", d_str)
+                if logged_idle_state != state:
+                    print(f"[{hhmm} IST] {d_str} closed ({td_reason}); daemon sleeping.")
+                    logged_idle_state = state
+                time.sleep(600)
+                continue
+            if hhmm < "09:15":
+                state = ("PRE_OPEN", d_str)
+                if logged_idle_state != state:
+                    print(f"[{hhmm} IST] Pre-open; waiting for 09:15 IST market open.")
+                    logged_idle_state = state
+                secs_to_open = max(10, int((now_ist.replace(hour=9, minute=15, second=0, microsecond=0) - now_ist).total_seconds()))
+                time.sleep(min(300, secs_to_open))
+                continue
+            if done_eod_date == d_str:
+                state = ("POST_CLOSE", d_str)
+                if logged_idle_state != state:
+                    print(f"[{hhmm} IST] {d_str} EOD complete; daemon sleeping until next trading day.")
+                    logged_idle_state = state
+                time.sleep(600)
+                continue
+
+        logged_idle_state = None
+        send_morning_now = (sent_morning_date != d_str) and ("09:15" <= hhmm < flat_hhmm)
         try:
             status, cont = run_tick(cfg, dry_run=args.dry_run, send_morning=send_morning_now)
             if send_morning_now and status not in ("HOLIDAY_OR_WEEKEND", "DATA_RETRY"):
-                sent_morning = True
+                sent_morning_date = d_str
+            if status == "EOD_DONE":
+                done_eod_date = d_str
         except Exception as e:
             print(f"[ERROR] Unexpected error during tick: {e}", file=sys.stderr)
             cont = True
 
-        if args.once or not cont:
+        if args.once or (not args.daemon and not cont):
             break
         has_open = any(t.get("status") == "OPEN" for t in (load_ledger(LEDGER_PATH).get("trades") or []))
         sleep_s = 30 if has_open else max(30, args.interval)
