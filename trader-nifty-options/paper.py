@@ -273,6 +273,8 @@ def run_historical_backtest(
         day_trade_count = 0
         day_pnl_inr = 0.0
         active_trade = None
+        sl_cooldown_bars = 1 if int(cfg.get("sl_cooldown_min", 0) or 0) > 0 else 0
+        cool_left = 0
         last_5m_prefix = [b for b in bars_5m if b["ist_date"] < d_str][-120:]
 
         for i, b in enumerate(day_5m):
@@ -313,6 +315,8 @@ def run_historical_backtest(
                     trades.append(active_trade)
                     day_pnl_inr += est_inr
                     active_trade = None
+                    if reason == "STOP_LOSS" and sl_cooldown_bars > 0:
+                        cool_left = sl_cooldown_bars
                 else:
                     # Two-stage scalping trail: lock trail_lock_pts at +milestone_step_pts, then trail by trail_gap_pts
                     step_opt = float(cfg.get("milestone_step_pts", 5.0))
@@ -337,6 +341,9 @@ def run_historical_backtest(
                             )
                 continue
 
+            if cool_left > 0:
+                cool_left -= 1
+                continue
             if day_trade_count >= max_trades_day:
                 break
             if day_pnl_inr >= daily_target_inr or day_pnl_inr <= -daily_loss_inr:

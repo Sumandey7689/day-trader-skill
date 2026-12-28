@@ -441,6 +441,24 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
     if not can_trade:
         blockers.append(gate_reason)
 
+    sl_cd_min = int(eff_cfg.get("sl_cooldown_min", 0) or 0)
+    if sl_cd_min > 0 and candidate_dir:
+        today_closed = [
+            t for t in (ledger.get("trades") or [])
+            if t.get("date") == date_str and t.get("status") == "CLOSED" and t.get("exit_reason") == "STOP_LOSS"
+        ]
+        if today_closed:
+            last_sl_str = str(today_closed[-1].get("exit_time_ist") or "")
+            try:
+                last_sl_dt = datetime.datetime.strptime(last_sl_str[:16], "%Y-%m-%d %H:%M")
+                mins_since = (now_ist.replace(tzinfo=None) - last_sl_dt).total_seconds() / 60.0
+                if 0 <= mins_since < sl_cd_min:
+                    blockers.append(
+                        f"SL cooldown active ({mins_since:.1f}m / {sl_cd_min}m since last STOP_LOSS); waiting 1 candle."
+                    )
+            except ValueError:
+                pass
+
     weekly_exp = next_weekly_expiry(now_ist.date())
     monthly_exp = next_monthly_expiry(now_ist.date())
     min_rr = float(eff_cfg.get("min_reward_risk", 3.0))
