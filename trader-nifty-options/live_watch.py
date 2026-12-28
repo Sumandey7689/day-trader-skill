@@ -95,7 +95,9 @@ def run_tick(cfg, dry_run=False, send_morning=False):
         milestone_hit = check_paper_option_milestones(
             oc_data,
             now_ist,
-            step_pts=float(cfg.get("milestone_step_pts", 10.0)),
+            step_pts=float(cfg.get("milestone_step_pts", 5.0)),
+            trail_lock_pts=cfg.get("trail_lock_pts"),
+            trail_gap_pts=cfg.get("trail_gap_pts"),
         )
     closed_spot, spot_open = (None, False)
     if not closed_tr and cur_ltp is None:
@@ -232,7 +234,7 @@ def main(argv=None):
         if args.once or (not args.daemon and not cont):
             break
         has_open = any(t.get("status") == "OPEN" for t in (load_ledger(LEDGER_PATH).get("trades") or []))
-        sleep_s = 30 if has_open else max(30, args.interval)
+        sleep_s = 10 if has_open else max(30, args.interval)
         time.sleep(sleep_s)
 
     return 0

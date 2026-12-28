@@ -314,16 +314,19 @@ def run_historical_backtest(
                     day_pnl_inr += est_inr
                     active_trade = None
                 else:
-                    # Trail SL to breakeven at +10 option-pt move (~20 spot pts) and lock +10 pts per subsequent part
-                    trail_step_spot = (10.0 / delta_proxy) if delta_proxy > 0 else 20.0
-                    fav = (
-                        b["high"] - active_trade["spot_entry"]
+                    # Two-stage scalping trail: lock trail_lock_pts at +milestone_step_pts, then trail by trail_gap_pts
+                    step_opt = float(cfg.get("milestone_step_pts", 5.0))
+                    lock_opt_base = float(cfg.get("trail_lock_pts", 2.5))
+                    gap_opt = float(cfg.get("trail_gap_pts", 8.0))
+                    fav_opt = (
+                        (b["high"] - active_trade["spot_entry"])
                         if active_trade["direction"] == "CALL"
-                        else active_trade["spot_entry"] - b["low"]
-                    )
-                    if fav >= trail_step_spot:
-                        parts_k = int(fav // trail_step_spot)
-                        lock_spot = (parts_k - 1) * trail_step_spot
+                        else (active_trade["spot_entry"] - b["low"])
+                    ) * delta_proxy
+                    if fav_opt >= step_opt and delta_proxy > 0:
+                        parts_k = int(fav_opt // step_opt)
+                        lock_opt = max(lock_opt_base, parts_k * step_opt - gap_opt)
+                        lock_spot = lock_opt / delta_proxy
                         if active_trade["direction"] == "CALL":
                             active_trade["spot_sl"] = round(
                                 max(active_trade["spot_sl"], active_trade["spot_entry"] + lock_spot), 2
@@ -357,9 +360,18 @@ def run_historical_backtest(
 
             htf_bull = ind_15m["ema_bias"].startswith("BULLISH") and smc_15m["trend"] == "BULLISH"
             htf_bear = ind_15m["ema_bias"].startswith("BEARISH") and smc_15m["trend"] == "BEARISH"
+            if cur_1h and len(cur_1h) >= 20:
+                ind_1h = analyze_timeframe_indicators(cur_1h)
+                if ind_1h["ema5"] and ind_1h["ema26"]:
+                    if ind_1h["ema5"] < ind_1h["ema26"]:
+                        htf_bull = False
+                    if ind_1h["ema5"] > ind_1h["ema26"]:
+                        htf_bear = False
 
             rsi5 = ind_5m.get("rsi14") or 50.0
             atr5 = ind_5m.get("atr14") or 15.0
+            ema5 = ind_5m.get("ema5") or b["close"]
+            max_ema5_chase = float(cfg.get("max_ema5_chase_pts", 12.0))
             max_spot_sl = round(max_loss_trade_inr / (delta_proxy * lot_size), 2) if (delta_proxy * lot_size) > 0 else 12.0
             sl_dist = min(max(round(atr5 * 1.1, 2), 6.0), max_spot_sl)
             tgt_by_inr = round(target_trade_inr / (delta_proxy * lot_size), 2) if (delta_proxy * lot_size) > 0 else sl_dist * min_rr
@@ -369,14 +381,16 @@ def run_historical_backtest(
             if (
                 htf_bull
                 and ind_5m["ema_bias"] == "BULLISH"
-                and 50.0 <= rsi5 <= 80.0
+                and 52.0 <= rsi5 <= 72.0
+                and (b["close"] - ema5) <= max_ema5_chase
                 and (smc_5m["trend"] == "BULLISH" or smc_5m["in_bullish_ob"] or smc_5m["in_bullish_fvg"])
             ):
                 direction = "CALL"
             elif (
                 htf_bear
                 and ind_5m["ema_bias"] == "BEARISH"
-                and 20.0 <= rsi5 < 50.0
+                and 28.0 <= rsi5 <= 48.0
+                and (ema5 - b["close"]) <= max_ema5_chase
                 and (smc_5m["trend"] == "BEARISH" or smc_5m["in_bearish_ob"] or smc_5m["in_bearish_fvg"])
             ):
                 direction = "PUT"

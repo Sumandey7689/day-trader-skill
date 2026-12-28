@@ -347,6 +347,28 @@ class TestSignalPaperAndLimits(unittest.TestCase):
                 {"available": True, "contracts": {"25650_PE": {"ltp": 191.00}}}, now_ist, ledger_path=led_path
             ))
 
+            # Two-stage scalping trail: +5 pts locks +2.5 pts immediately, +15 pts locks +7.0 pts (8-pt runner gap)
+            ms1 = nifty_options.check_paper_option_milestones(
+                {"available": True, "contracts": {"25650_PE": {"ltp": 150.10}}},
+                now_ist,
+                step_pts=5.0,
+                ledger_path=led_path,
+                trail_lock_pts=2.5,
+                trail_gap_pts=8.0,
+            )
+            self.assertIsNotNone(ms1)
+            self.assertEqual(ms1["trailed_to_sl"], 147.10)
+            ms3 = nifty_options.check_paper_option_milestones(
+                {"available": True, "contracts": {"25650_PE": {"ltp": 160.20}}},
+                now_ist,
+                step_pts=5.0,
+                ledger_path=led_path,
+                trail_lock_pts=2.5,
+                trail_gap_pts=8.0,
+            )
+            self.assertIsNotNone(ms3)
+            self.assertEqual(ms3["trailed_to_sl"], 151.60)
+
     def test_daily_overrides_and_overextended_rsi_and_sr_closed_candle_guards(self):
         with tempfile.TemporaryDirectory() as td:
             led_path = os.path.join(td, "paper_ledger.json")
@@ -359,7 +381,7 @@ class TestSignalPaperAndLimits(unittest.TestCase):
             self.assertEqual(eff_today["max_trades_per_day"], 8)
             self.assertEqual(eff_today["max_daily_loss_inr"], 4500)
             self.assertEqual(eff_tomorrow["max_trades_per_day"], 3)
-            self.assertEqual(eff_tomorrow["max_daily_loss_inr"], 500)
+            self.assertEqual(eff_tomorrow["max_daily_loss_inr"], 1000)
 
             # Build sharp downtrend so 5m RSI < 28 (overextended PUT) -> blocked
             closes_dn = [26100.0 - i * 14.0 for i in range(60)]

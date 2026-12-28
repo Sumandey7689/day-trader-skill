@@ -324,12 +324,14 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
     rsi5 = ind_5m.get("rsi14")
     rsi15 = ind_15m.get("rsi14")
     if rsi5 is not None:
-        if 50.0 <= rsi5 <= 80.0:
+        if 52.0 <= rsi5 <= 72.0:
             bull_reasons.append(f"5m RSI(14)={rsi5:.1f} bullish momentum")
-        elif 20.0 <= rsi5 < 50.0:
+        elif 28.0 <= rsi5 <= 48.0:
             bear_reasons.append(f"5m RSI(14)={rsi5:.1f} bearish momentum")
-        elif rsi5 > 80.0 or rsi5 < 20.0:
+        elif rsi5 > 72.0 or rsi5 < 28.0:
             unclear_flags.append(f"5m RSI(14)={rsi5:.1f} overextended")
+        else:
+            unclear_flags.append(f"5m RSI(14)={rsi5:.1f} neutral zone (48-52)")
 
     if smc_5m["trend"] == "BULLISH":
         bull_reasons.append("5m SMC structure BULLISH")
@@ -365,6 +367,11 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
         or (ind_15m["ema_bias"].startswith("BULLISH") and ind_5m["ema_bias"].startswith("BEARISH"))
         or (ind_15m["ema_bias"].startswith("BEARISH") and ind_5m["ema_bias"].startswith("BULLISH"))
     )
+    if ind_1h.get("available") and ind_1h.get("ema5") and ind_1h.get("ema26"):
+        if ind_15m["ema_bias"].startswith("BULLISH") and ind_1h["ema5"] < ind_1h["ema26"]:
+            htf_conflict = True
+        elif ind_15m["ema_bias"].startswith("BEARISH") and ind_1h["ema5"] > ind_1h["ema26"]:
+            htf_conflict = True
 
     candidate_dir = None
     if bull_score >= 4 and bull_score - bear_score >= 3 and not htf_conflict:
@@ -389,10 +396,20 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
     min_rr = float(eff_cfg.get("min_reward_risk", 3.0))
 
     if candidate_dir and rsi5 is not None:
-        if candidate_dir == "CALL" and not (50.0 <= rsi5 <= 80.0):
-            blockers.append(f"5m RSI(14)={rsi5:.1f} outside CALL momentum band (50-80).")
-        elif candidate_dir == "PUT" and not (20.0 <= rsi5 < 50.0):
-            blockers.append(f"5m RSI(14)={rsi5:.1f} outside PUT momentum band (20-50).")
+        if candidate_dir == "CALL" and not (52.0 <= rsi5 <= 72.0):
+            blockers.append(f"5m RSI(14)={rsi5:.1f} outside CALL momentum band (52-72).")
+        elif candidate_dir == "PUT" and not (28.0 <= rsi5 <= 48.0):
+            blockers.append(f"5m RSI(14)={rsi5:.1f} outside PUT momentum band (28-48).")
+
+    max_ema5_chase = float(eff_cfg.get("max_ema5_chase_pts", 12.0))
+    ema5_val = ind_5m.get("ema5")
+    if candidate_dir and ema5_val is not None and max_ema5_chase > 0:
+        close5 = bars_5m[-1]["close"]
+        chase_pts = (close5 - ema5_val) if candidate_dir == "CALL" else (ema5_val - close5)
+        if chase_pts > max_ema5_chase:
+            blockers.append(
+                f"Anti-chase guard: 5m close {close5:.2f} is {chase_pts:.1f} pts extended from EMA5 {ema5_val:.2f} (max {max_ema5_chase:.0f} pts)."
+            )
 
     trade_plan = None
     final_signal = "HOLD"
@@ -852,9 +869,15 @@ def _extract_open_contract_ltp(open_t, oc_data):
 
 
 def check_paper_option_milestones(
-    oc_data, now_ist, step_pts=10.0, ledger_path=LEDGER_PATH, trail_on_milestone=True
+    oc_data,
+    now_ist,
+    step_pts=10.0,
+    ledger_path=LEDGER_PATH,
+    trail_on_milestone=True,
+    trail_lock_pts=None,
+    trail_gap_pts=None,
 ):
-    """Detect newly hit +10 pt milestones on an OPEN option trade and auto-trail SL."""
+    """Detect newly hit option-point milestones on an OPEN option trade and auto-trail SL."""
     ledger = load_ledger(ledger_path)
     open_t = next((t for t in reversed(ledger.get("trades") or []) if t.get("status") == "OPEN"), None)
     cur_ltp = _extract_open_contract_ltp(open_t, oc_data)
@@ -878,7 +901,11 @@ def check_paper_option_milestones(
 
     prev_sl = float(open_t["stop_loss"])
     trailed_to_sl = None
-    locked_pts = reached - step
+    if trail_lock_pts is not None:
+        gap = float(trail_gap_pts) if trail_gap_pts is not None else float(step)
+        locked_pts = round(max(float(trail_lock_pts), reached - gap), 2)
+    else:
+        locked_pts = reached - step
     if trail_on_milestone:
         new_sl = round(entry + locked_pts, 2)
         if new_sl > prev_sl:
@@ -1210,7 +1237,9 @@ def main(argv=None):
                 milestone_hit = check_paper_option_milestones(
                     oc_data,
                     now_ist,
-                    step_pts=float(cfg.get("milestone_step_pts", 10.0)),
+                    step_pts=float(cfg.get("milestone_step_pts", 5.0)),
+                    trail_lock_pts=cfg.get("trail_lock_pts"),
+                    trail_gap_pts=cfg.get("trail_gap_pts"),
                 )
             if not closed_tr and cur_ltp is None:
                 closed_spot, spot_open = monitor_spot_watch(bundle, now_ist, cfg)
@@ -1446,7 +1475,11 @@ def main(argv=None):
         milestone_hit = None
         if not closed_tr and cur_ltp is not None:
             milestone_hit = check_paper_option_milestones(
-                oc_data, now_ist, step_pts=float(cfg.get("milestone_step_pts", 10.0))
+                oc_data,
+                now_ist,
+                step_pts=float(cfg.get("milestone_step_pts", 5.0)),
+                trail_lock_pts=cfg.get("trail_lock_pts"),
+                trail_gap_pts=cfg.get("trail_gap_pts"),
             )
         if args.notify_on_signal:
             if closed_tr:
