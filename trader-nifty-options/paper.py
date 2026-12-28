@@ -377,14 +377,24 @@ def run_historical_backtest(
             tgt_by_inr = round(target_trade_inr / (delta_proxy * lot_size), 2) if (delta_proxy * lot_size) > 0 else sl_dist * min_rr
             tgt_dist = max(round(sl_dist * min_rr, 2), tgt_by_inr)
             trade_rr = round(tgt_dist / sl_dist, 2) if sl_dist > 0 else min_rr
+            rng5 = max(b["high"] - b["low"], 0.01)
+            upper_wick_pct = (b["high"] - max(b["open"], b["close"])) / rng5
+            lower_wick_pct = (min(b["open"], b["close"]) - b["low"]) / rng5
+            c5_bull = b["close"] > b["open"] and upper_wick_pct <= 0.65
+            c5_bear = b["close"] < b["open"] and lower_wick_pct <= 0.65
+            vol_r = ind_5m.get("volume_ratio")
+            vol_ok = vol_r is None or vol_r >= 0.35
+
             direction = None
             if cfg.get("scalp_50pct_mode", False):
-                if ind_5m["ema_bias"] == "BULLISH" and 50.0 <= rsi5 <= 78.0 and (b["close"] - ema5) <= max_ema5_chase:
+                if c5_bull and vol_ok and ind_5m["ema_bias"] == "BULLISH" and 50.0 <= rsi5 <= 78.0 and (b["close"] - ema5) <= max_ema5_chase:
                     direction = "CALL"
-                elif ind_5m["ema_bias"] == "BEARISH" and 22.0 <= rsi5 < 50.0 and (ema5 - b["close"]) <= max_ema5_chase:
+                elif c5_bear and vol_ok and ind_5m["ema_bias"] == "BEARISH" and 22.0 <= rsi5 < 50.0 and (ema5 - b["close"]) <= max_ema5_chase:
                     direction = "PUT"
             elif (
                 htf_bull
+                and c5_bull
+                and vol_ok
                 and ind_5m["ema_bias"] == "BULLISH"
                 and 52.0 <= rsi5 <= 72.0
                 and (b["close"] - ema5) <= max_ema5_chase
@@ -393,6 +403,8 @@ def run_historical_backtest(
                 direction = "CALL"
             elif (
                 htf_bear
+                and c5_bear
+                and vol_ok
                 and ind_5m["ema_bias"] == "BEARISH"
                 and 28.0 <= rsi5 <= 48.0
                 and (ema5 - b["close"]) <= max_ema5_chase

@@ -113,6 +113,21 @@ def _select_best_strike_and_plan(
         if entry_high < entry_low:
             entry_low, entry_high = entry_high, entry_low
 
+        # Order-book liquidity guard: reject wide illiquid bid-ask spreads (> 4% of LTP)
+        if bid and ask and bid > 0 and ask > bid and ltp > 0 and ((ask - bid) / ltp) > 0.04:
+            return {
+                "qualified": False,
+                "disqualify_reason": (
+                    f"Order-book spread too wide on {contract_name}: bid ₹{bid:.2f} / ask ₹{ask:.2f} "
+                    f"({((ask - bid) / ltp) * 100:.1f}% > 4.0% max)."
+                ),
+                "contract": contract_name,
+                "strike": chosen_strike,
+                "option_type": opt_type,
+                "expiry": expiry_date.isoformat(),
+                "pricing_mode": "LIVE_OPTION_CHAIN",
+            }
+
         delta_abs = abs(float(chosen_contract["delta"])) if chosen_contract.get("delta") is not None else 0.5
         spot_risk = abs(spot_entry - spot_sl)
         max_opt_risk_unit = math.floor((max_loss_trade / lot_size) * 100.0) / 100.0 if lot_size > 0 else 4.61
@@ -351,12 +366,39 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
         else:
             bear_reasons.append(f"Bearish liquidity sweep above {last_sw['source']} ({last_sw['swept_level']})")
 
-    # 3. Option chain bias (only if available)
+    # 2b. Candle price action & volume confirmation on closed 5m bar
+    last_5m = bars_5m[-1]
+    c5_open, c5_close = float(last_5m["open"]), float(last_5m["close"])
+    c5_high, c5_low = float(last_5m["high"]), float(last_5m["low"])
+    c5_rng = max(c5_high - c5_low, 0.01)
+    c5_upper_wick_pct = (c5_high - max(c5_open, c5_close)) / c5_rng
+    c5_lower_wick_pct = (min(c5_open, c5_close) - c5_low) / c5_rng
+    c5_is_bull = c5_close > c5_open and c5_upper_wick_pct <= 0.65
+    c5_is_bear = c5_close < c5_open and c5_lower_wick_pct <= 0.65
+    if c5_is_bull:
+        bull_reasons.append(f"5m bullish candle ({c5_open:.1f}->{c5_close:.1f})")
+    elif c5_is_bear:
+        bear_reasons.append(f"5m bearish candle ({c5_open:.1f}->{c5_close:.1f})")
+
+    vol_ratio_5m = ind_5m.get("volume_ratio")
+    if vol_ratio_5m is not None and vol_ratio_5m >= 0.9:
+        if c5_is_bull:
+            bull_reasons.append(f"5m volume expansion ({vol_ratio_5m:.2f}x avg)")
+        elif c5_is_bear:
+            bear_reasons.append(f"5m volume expansion ({vol_ratio_5m:.2f}x avg)")
+
+    # 3. Option chain order flow (OI & Volume PCR, only if available)
     if oc_data.get("available"):
         if oc_data["pcr_bias"] == "BULLISH":
             bull_reasons.append(f"Option chain PCR(OI)={oc_data['pcr_oi']} bullish")
         elif oc_data["pcr_bias"] == "BEARISH":
             bear_reasons.append(f"Option chain PCR(OI)={oc_data['pcr_oi']} bearish")
+        pcr_vol = oc_data.get("pcr_vol")
+        if pcr_vol is not None:
+            if pcr_vol >= 1.15:
+                bull_reasons.append(f"Option order-flow PCR(Vol)={pcr_vol} bullish")
+            elif pcr_vol <= 0.85:
+                bear_reasons.append(f"Option order-flow PCR(Vol)={pcr_vol} bearish")
 
     # 4. Determine candidate direction & unclear-market check
     scalp_50 = bool(eff_cfg.get("scalp_50pct_mode", False))
@@ -408,6 +450,18 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
             blockers.append(f"5m RSI(14)={rsi5:.1f} outside CALL momentum band (52-72).")
         elif candidate_dir == "PUT" and not (28.0 <= rsi5 <= 48.0):
             blockers.append(f"5m RSI(14)={rsi5:.1f} outside PUT momentum band (28-48).")
+
+    if candidate_dir:
+        if candidate_dir == "CALL" and not c5_is_bull:
+            blockers.append(
+                f"Candle confirmation failed for CALL: closed 5m bar {c5_open:.1f}->{c5_close:.1f} not bullish or heavy upper wick."
+            )
+        elif candidate_dir == "PUT" and not c5_is_bear:
+            blockers.append(
+                f"Candle confirmation failed for PUT: closed 5m bar {c5_open:.1f}->{c5_close:.1f} not bearish or heavy lower wick."
+            )
+        if vol_ratio_5m is not None and vol_ratio_5m < 0.35:
+            blockers.append(f"Volume too thin ({vol_ratio_5m:.2f}x avg < 0.35x minimum).")
 
     max_ema5_chase = float(eff_cfg.get("max_ema5_chase_pts", 12.0))
     ema5_val = ind_5m.get("ema5")
