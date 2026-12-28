@@ -393,7 +393,7 @@ def run_historical_backtest(
                     direction = "PUT"
             elif (
                 htf_bull
-                and c5_bull
+                and upper_wick_pct <= 0.70
                 and vol_ok
                 and ind_5m["ema_bias"] == "BULLISH"
                 and 52.0 <= rsi5 <= 72.0
@@ -403,7 +403,7 @@ def run_historical_backtest(
                 direction = "CALL"
             elif (
                 htf_bear
-                and c5_bear
+                and lower_wick_pct <= 0.70
                 and vol_ok
                 and ind_5m["ema_bias"] == "BEARISH"
                 and 28.0 <= rsi5 <= 48.0

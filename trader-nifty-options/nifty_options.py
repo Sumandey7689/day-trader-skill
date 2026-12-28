@@ -452,14 +452,21 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
             blockers.append(f"5m RSI(14)={rsi5:.1f} outside PUT momentum band (28-48).")
 
     if candidate_dir:
-        if candidate_dir == "CALL" and not c5_is_bull:
-            blockers.append(
-                f"Candle confirmation failed for CALL: closed 5m bar {c5_open:.1f}->{c5_close:.1f} not bullish or heavy upper wick."
-            )
-        elif candidate_dir == "PUT" and not c5_is_bear:
-            blockers.append(
-                f"Candle confirmation failed for PUT: closed 5m bar {c5_open:.1f}->{c5_close:.1f} not bearish or heavy lower wick."
-            )
+        # In 50% scalp mode enforce directional candle; in SMC mode allow pullback candles and only block extreme opposing rejection wicks
+        if scalp_50:
+            if candidate_dir == "CALL" and not c5_is_bull:
+                blockers.append(
+                    f"Candle confirmation failed for CALL: closed 5m bar {c5_open:.1f}->{c5_close:.1f} not bullish or heavy upper wick."
+                )
+            elif candidate_dir == "PUT" and not c5_is_bear:
+                blockers.append(
+                    f"Candle confirmation failed for PUT: closed 5m bar {c5_open:.1f}->{c5_close:.1f} not bearish or heavy lower wick."
+                )
+        else:
+            if candidate_dir == "CALL" and c5_upper_wick_pct > 0.70:
+                blockers.append(f"Heavy upper rejection wick ({c5_upper_wick_pct*100:.0f}%) blocks CALL entry.")
+            elif candidate_dir == "PUT" and c5_lower_wick_pct > 0.70:
+                blockers.append(f"Heavy lower rejection wick ({c5_lower_wick_pct*100:.0f}%) blocks PUT entry.")
         if vol_ratio_5m is not None and vol_ratio_5m < 0.35:
             blockers.append(f"Volume too thin ({vol_ratio_5m:.2f}x avg < 0.35x minimum).")
 
