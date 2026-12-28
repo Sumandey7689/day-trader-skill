@@ -359,6 +359,7 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
             bear_reasons.append(f"Option chain PCR(OI)={oc_data['pcr_oi']} bearish")
 
     # 4. Determine candidate direction & unclear-market check
+    scalp_50 = bool(eff_cfg.get("scalp_50pct_mode", False))
     bull_score = len(bull_reasons)
     bear_score = len(bear_reasons)
     htf_conflict = (
@@ -374,7 +375,14 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
             htf_conflict = True
 
     candidate_dir = None
-    if bull_score >= 4 and bull_score - bear_score >= 3 and not htf_conflict:
+    if scalp_50:
+        if ind_5m["ema_bias"] == "BULLISH" and rsi5 is not None and 50.0 <= rsi5 <= 78.0 and bull_score >= bear_score:
+            candidate_dir = "CALL"
+        elif ind_5m["ema_bias"] == "BEARISH" and rsi5 is not None and 22.0 <= rsi5 < 50.0 and bear_score >= bull_score:
+            candidate_dir = "PUT"
+        else:
+            unclear_flags.append(f"5m scalp bias neutral/weak (Bull={bull_score}, Bear={bear_score}, 5m={ind_5m['ema_bias']})")
+    elif bull_score >= 4 and bull_score - bear_score >= 3 and not htf_conflict:
         candidate_dir = "CALL"
     elif bear_score >= 4 and bear_score - bull_score >= 3 and not htf_conflict:
         candidate_dir = "PUT"
@@ -395,7 +403,7 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
     monthly_exp = next_monthly_expiry(now_ist.date())
     min_rr = float(eff_cfg.get("min_reward_risk", 3.0))
 
-    if candidate_dir and rsi5 is not None:
+    if candidate_dir and rsi5 is not None and not scalp_50:
         if candidate_dir == "CALL" and not (52.0 <= rsi5 <= 72.0):
             blockers.append(f"5m RSI(14)={rsi5:.1f} outside CALL momentum band (52-72).")
         elif candidate_dir == "PUT" and not (28.0 <= rsi5 <= 48.0):
@@ -445,12 +453,13 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
             tgt_pts = max(round(spot_risk * min_rr, 2), target_spot_pts)
             spot_target = round(spot_entry - tgt_pts, 2)
 
-        sr_closed = support_resistance(bars_5m, bars_15m, bars_1d=bars_1d, current_price=spot_entry)
-        sr_blk = _sr_blocker_reason(
-            candidate_dir, [spot_entry, spot], [sr_closed, sr], tgt_pts, min_rr, spot_risk=spot_risk
-        )
-        if sr_blk:
-            blockers.append(sr_blk)
+        if not scalp_50:
+            sr_closed = support_resistance(bars_5m, bars_15m, bars_1d=bars_1d, current_price=spot_entry)
+            sr_blk = _sr_blocker_reason(
+                candidate_dir, [spot_entry, spot], [sr_closed, sr], tgt_pts, min_rr, spot_risk=spot_risk
+            )
+            if sr_blk:
+                blockers.append(sr_blk)
 
         if not blockers:
             plan = _select_best_strike_and_plan(

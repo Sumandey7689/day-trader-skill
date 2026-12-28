@@ -378,7 +378,12 @@ def run_historical_backtest(
             tgt_dist = max(round(sl_dist * min_rr, 2), tgt_by_inr)
             trade_rr = round(tgt_dist / sl_dist, 2) if sl_dist > 0 else min_rr
             direction = None
-            if (
+            if cfg.get("scalp_50pct_mode", False):
+                if ind_5m["ema_bias"] == "BULLISH" and 50.0 <= rsi5 <= 78.0 and (b["close"] - ema5) <= max_ema5_chase:
+                    direction = "CALL"
+                elif ind_5m["ema_bias"] == "BEARISH" and 22.0 <= rsi5 < 50.0 and (ema5 - b["close"]) <= max_ema5_chase:
+                    direction = "PUT"
+            elif (
                 htf_bull
                 and ind_5m["ema_bias"] == "BULLISH"
                 and 52.0 <= rsi5 <= 72.0
