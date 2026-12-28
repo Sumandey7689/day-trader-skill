@@ -80,7 +80,7 @@ class Repo(unittest.TestCase):
             self.assertEqual(cfg["timezone"], "Asia/Kolkata")
             self.assertEqual(cfg["currency"], "INR")
             self.assertEqual(cfg["daily_profit_target_inr"], 2000)
-            self.assertEqual(cfg["target_per_trade_inr"], 600)
+            self.assertEqual(cfg["target_per_trade_inr"], 800)
             self.assertEqual(cfg["max_loss_per_trade_inr"], 200)
             self.assertEqual(cfg["max_daily_loss_inr"], 1000)
             self.assertEqual(cfg["no_entries_before"], "09:30")

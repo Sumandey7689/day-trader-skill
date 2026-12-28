@@ -14,7 +14,7 @@
   "min_order_inr": 500,
   "max_loss_per_trade_inr": 200,
   "max_daily_loss_inr": 1000,
-  "target_per_trade_inr": 600,
+  "target_per_trade_inr": 800,
   "daily_profit_target_inr": 2000,
   "max_trades_per_day": 25,
   "scalp_50pct_mode": true,
