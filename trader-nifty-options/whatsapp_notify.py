@@ -11,8 +11,6 @@ import json
 import os
 import re
 import sys
-import threading
-import time
 import urllib.error
 import urllib.request
 
@@ -22,9 +20,6 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 DEFAULT_URL = "https://wprecharge.online/api/messages/send"
-DEFAULT_SEND_DELAY_SEC = 3.0
-_SEND_LOCK = threading.Lock()
-_LAST_SEND_MONOTONIC = None
 
 
 def _normalize_recipients(val):
@@ -45,23 +40,11 @@ def _normalize_recipients(val):
     return out
 
 
-def _parse_delay_sec(val, default=DEFAULT_SEND_DELAY_SEC):
-    if val is None or str(val).strip() == "":
-        return default
-    try:
-        parsed = float(val)
-        return max(0.0, parsed)
-    except Exception:
-        return default
-
-
 def load_whatsapp_config():
     url = os.environ.get("WP_API_URL", "").strip()
     key = os.environ.get("WP_API_KEY", "").strip()
     rec_env = os.environ.get("WP_RECIPIENTS") or os.environ.get("WP_RECIPIENT") or ""
     recipients = _normalize_recipients(rec_env)
-    delay_env = os.environ.get("WP_SEND_DELAY_SEC", "").strip()
-    send_delay_sec = _parse_delay_sec(delay_env, default=None)
 
     root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for cand in (os.path.join("trader", "whatsapp.json"), os.path.join(root_dir, "trader", "whatsapp.json")):
@@ -73,21 +56,15 @@ def load_whatsapp_config():
                 key = key or str(d.get("api_key") or "").strip()
                 if not recipients:
                     recipients = _normalize_recipients(d.get("recipients") or d.get("recipient"))
-                if send_delay_sec is None and "send_delay_sec" in d:
-                    send_delay_sec = _parse_delay_sec(d.get("send_delay_sec"), default=DEFAULT_SEND_DELAY_SEC)
                 break
             except Exception:
                 pass
-
-    if send_delay_sec is None:
-        send_delay_sec = DEFAULT_SEND_DELAY_SEC
 
     return {
         "api_url": url or DEFAULT_URL,
         "api_key": key,
         "recipients": recipients,
         "recipient": ", ".join(recipients),
-        "send_delay_sec": send_delay_sec,
     }
 
 
@@ -124,35 +101,19 @@ def _send_single(url, key, to_num, content, timeout=15):
         return {"ok": False, "recipient": to_num, "error": str(e)}
 
 
-def send_whatsapp(content, recipient=None, api_key=None, api_url=None, timeout=15, delay_sec=None):
-    """Send a TEXT WhatsApp message to one or multiple configured recipients.
-
-    Enforces a pacing delay (default 3.0s) between consecutive sends to avoid
-    WhatsApp 'waiting for this message' and rate-burst issues.
-    """
-    global _LAST_SEND_MONOTONIC
+def send_whatsapp(content, recipient=None, api_key=None, api_url=None, timeout=15):
+    """Send a TEXT WhatsApp message to one or multiple configured recipients."""
     cfg = load_whatsapp_config()
     url = api_url or cfg["api_url"]
     key = api_key or cfg["api_key"]
     targets = _normalize_recipients(recipient) if recipient else cfg["recipients"]
-    delay = cfg["send_delay_sec"] if delay_sec is None else _parse_delay_sec(delay_sec, default=DEFAULT_SEND_DELAY_SEC)
 
     if not key:
         return {"ok": False, "error": "Missing WhatsApp API key (set WP_API_KEY or trader/whatsapp.json)."}
     if not targets:
         return {"ok": False, "error": "Missing WhatsApp recipient (set WP_RECIPIENT or trader/whatsapp.json)."}
 
-    results = []
-    with _SEND_LOCK:
-        for num in targets:
-            if _LAST_SEND_MONOTONIC is not None and delay > 0:
-                elapsed = time.monotonic() - _LAST_SEND_MONOTONIC
-                remaining = delay - elapsed
-                if remaining > 0:
-                    time.sleep(remaining)
-            res = _send_single(url, key, num, content, timeout=timeout)
-            _LAST_SEND_MONOTONIC = time.monotonic()
-            results.append(res)
+    results = [_send_single(url, key, num, content, timeout=timeout) for num in targets]
     all_ok = all(r.get("ok") for r in results)
     errs = [f"{r.get('recipient')}: {r.get('error') or r.get('response')}" for r in results if not r.get("ok")]
     out = {
