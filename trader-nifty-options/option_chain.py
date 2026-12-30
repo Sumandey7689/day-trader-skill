@@ -245,18 +245,27 @@ def _save_dhan_token(path, data, new_token):
         json.dump(data, fh, indent=2)
 
 
-def _ensure_fresh_dhan_token(client_id, token, pin="", totp_secret="", creds_path=None, creds_data=None):
-    """Auto-renew expiring tokens (< 2h left) and auto-regenerate expired tokens when PIN+TOTP exist."""
+_LAST_FORCE_REFRESH_TS = 0.0
+
+
+def _ensure_fresh_dhan_token(client_id, token, pin="", totp_secret="", creds_path=None, creds_data=None, force_refresh=False):
+    """Auto-renew expiring tokens (< 2h left) and auto-regenerate expired/revoked tokens when PIN+TOTP exist."""
+    global _LAST_FORCE_REFRESH_TS
     exp = _jwt_expiry_epoch(token) if token else None
     now = time.time()
     new_tok = ""
-    if token and exp and 0 < (exp - now) <= 7200:
+    if (not force_refresh) and token and exp and 0 < (exp - now) <= 7200:
         try:
             new_tok = _renew_dhan_token(client_id, token)
         except Exception:
             new_tok = ""
-    if (not new_tok) and ((not token) or (exp is not None and exp <= now + 60)):
-        if client_id and pin and totp_secret:
+    needs_regen = (not new_tok) and (
+        force_refresh or (not token) or (exp is not None and exp <= now + 60)
+    )
+    if needs_regen and client_id and pin and totp_secret:
+        if (not force_refresh) or (now - _LAST_FORCE_REFRESH_TS >= 60):
+            if force_refresh:
+                _LAST_FORCE_REFRESH_TS = now
             try:
                 new_tok = _generate_dhan_token_totp(client_id, pin, totp_secret)
             except Exception:
@@ -269,14 +278,16 @@ def _ensure_fresh_dhan_token(client_id, token, pin="", totp_secret="", creds_pat
     return new_tok or token
 
 
-def _get_dhan_credentials():
+def _get_dhan_credentials(force_refresh=False):
     """Read DhanHQ client_id & access_token from environment or optional local trader/dhan.json."""
     client_id = os.environ.get("DHAN_CLIENT_ID", "").strip()
     token = os.environ.get("DHAN_ACCESS_TOKEN", "").strip()
     pin = os.environ.get("DHAN_PIN", "").strip()
     totp_secret = os.environ.get("DHAN_TOTP_SECRET", "").strip()
     if client_id and (token or (pin and totp_secret)):
-        tok = _ensure_fresh_dhan_token(client_id, token, pin=pin, totp_secret=totp_secret)
+        tok = _ensure_fresh_dhan_token(
+            client_id, token, pin=pin, totp_secret=totp_secret, force_refresh=force_refresh
+        )
         return client_id, tok
     cand = _dhan_creds_path()
     if cand:
@@ -288,7 +299,9 @@ def _get_dhan_credentials():
             p = str(d.get("pin") or d.get("DHAN_PIN") or "").strip()
             sec = str(d.get("totp_secret") or d.get("DHAN_TOTP_SECRET") or "").strip()
             if cid and (tok or (p and sec)):
-                fresh_tok = _ensure_fresh_dhan_token(cid, tok, pin=p, totp_secret=sec, creds_path=cand, creds_data=d)
+                fresh_tok = _ensure_fresh_dhan_token(
+                    cid, tok, pin=p, totp_secret=sec, creds_path=cand, creds_data=d, force_refresh=force_refresh
+                )
                 return cid, fresh_tok
         except Exception:
             pass
@@ -311,20 +324,45 @@ def _dhan_post(url, payload_dict, client_id, token):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _is_dhan_auth_error(err):
+    if not isinstance(err, urllib.error.HTTPError):
+        return False
+    if err.code in (401, 403):
+        return True
+    try:
+        body = err.read().decode("utf-8", errors="replace").lower()
+        return ("808" in body) or ("invalid token" in body) or ("authentication failed" in body)
+    except Exception:
+        return False
+
+
 def _try_dhan_option_chain(expiry_str=None):
     """Optional sanctioned DhanHQ v2 option chain call if user set env or trader/dhan.json credentials."""
     client_id, token = _get_dhan_credentials()
     if not (client_id and token):
         return None
+    refreshed = False
+
+    def _post_with_retry(url, payload):
+        nonlocal client_id, token, refreshed
+        try:
+            return _dhan_post(url, payload, client_id, token)
+        except Exception as exc:
+            if (not refreshed) and _is_dhan_auth_error(exc):
+                refreshed = True
+                new_cid, new_tok = _get_dhan_credentials(force_refresh=True)
+                if new_cid and new_tok:
+                    client_id, token = new_cid, new_tok
+                    return _dhan_post(url, payload, client_id, token)
+            raise
+
     try:
         chosen_exp = expiry_str
         # Fetch live NIFTY expiry list from Dhan so holiday-shifted expiries always match exchange records
         try:
-            exp_resp = _dhan_post(
+            exp_resp = _post_with_retry(
                 "https://api.dhan.co/v2/optionchain/expirylist",
                 {"UnderlyingScrip": 13, "UnderlyingSeg": "IDX_I"},
-                client_id,
-                token,
             )
             exp_list = exp_resp.get("data") or []
             if isinstance(exp_list, list) and exp_list:
@@ -335,11 +373,9 @@ def _try_dhan_option_chain(expiry_str=None):
         if not chosen_exp:
             return None
 
-        raw = _dhan_post(
+        raw = _post_with_retry(
             "https://api.dhan.co/v2/optionchain",
             {"UnderlyingScrip": 13, "UnderlyingSeg": "IDX_I", "Expiry": chosen_exp},
-            client_id,
-            token,
         )
         oc = ((raw.get("data") or {}).get("oc")) or {}
         last_price = (raw.get("data") or {}).get("last_price")
