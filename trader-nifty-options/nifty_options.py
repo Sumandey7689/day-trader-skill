@@ -752,7 +752,7 @@ def format_whatsapp_signal(res):
         lines.append(f"Contract: *{tp['contract']}*")
         lines.append(f"Expiry: {tp['expiry']}")
         if tp.get("entry_range"):
-            lines.append(f"Entry Zone: ₹{tp['entry_range'][0]:,.2f} – ₹{tp['entry_range'][1]:,.2f} (LTP ₹{tp['entry_ref']:,.2f})")
+            lines.append(f"Entry Zone: ₹{tp['entry_range'][0]:,.2f} – ₹{tp['entry_range'][1]:,.2f}")
             lines.append(f"Stop Loss: ₹{tp['stop_loss']:,.2f}")
             parts = build_10pt_parts(tp["entry_ref"], tp["target"])
             if parts:
@@ -771,7 +771,6 @@ def format_whatsapp_signal(res):
         lines.append(f"Watch CE: {res['suggested_strikes']['call']['atm']} CE | Watch PE: {res['suggested_strikes']['put']['atm']} PE")
 
     lines.append("")
-    lines.append(f"Source: {prov['source']}")
     lines.append("Alert only — verify on broker before trading.")
     return "\n".join(lines)
 
