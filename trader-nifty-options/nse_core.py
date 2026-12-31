@@ -87,7 +87,101 @@ DEFAULT_CONFIG = {
     "broker": "paper",
     "blocked": [],
     "risk_free_rate": 0.065,
+    "weekday_instrument_schedule": {
+        "Mon": "NIFTY",
+        "Tue": "NIFTY",
+        "Wed": "SENSEX",
+        "Thu": "SENSEX",
+        "Fri": "NIFTY",
+    },
 }
+
+INSTRUMENT_PROFILES = {
+    "NIFTY": {
+        "key": "NIFTY",
+        "label": "NIFTY 50",
+        "contract_prefix": "NIFTY",
+        "exchange": "NSE",
+        "yahoo_symbol": "^NSEI",
+        "volume_proxy_symbol": "NIFTYBEES.NS",
+        "vix_symbol": "^INDIAVIX",
+        "dhan_underlying_scrip": 13,
+        "dhan_underlying_seg": "IDX_I",
+        "strike_step": 50,
+        "lot_size": 65,
+        "expiry_weekday": 1,  # Tuesday
+        "expiry_label": "Tue",
+        "min_spot_sl": 6.0,
+        "max_ema5_chase_pts": 18.0,
+        "milestone_step_pts": 3.0,
+        "trail_lock_pts": 1.5,
+        "trail_gap_pts": 3.0,
+    },
+    "SENSEX": {
+        "key": "SENSEX",
+        "label": "SENSEX",
+        "contract_prefix": "SENSEX",
+        "exchange": "BSE",
+        "yahoo_symbol": "^BSESN",
+        "volume_proxy_symbol": None,
+        "vix_symbol": "^INDIAVIX",
+        "dhan_underlying_scrip": 51,
+        "dhan_underlying_seg": "IDX_I",
+        "strike_step": 100,
+        "lot_size": 20,
+        "expiry_weekday": 3,  # Thursday
+        "expiry_label": "Thu",
+        "min_spot_sl": 15.0,
+        "max_ema5_chase_pts": 60.0,
+        "milestone_step_pts": 10.0,
+        "trail_lock_pts": 5.0,
+        "trail_gap_pts": 10.0,
+    },
+}
+
+_WEEKDAY_ABBR = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def instrument_for_date(ref_date, cfg=None):
+    """Return instrument profile dict for the given date (Mon/Tue/Fri -> NIFTY, Wed/Thu -> SENSEX)."""
+    if isinstance(ref_date, datetime.datetime):
+        ref_date = ref_date.date()
+    sched = (cfg or {}).get("weekday_instrument_schedule") or DEFAULT_CONFIG["weekday_instrument_schedule"]
+    day_abbr = _WEEKDAY_ABBR[ref_date.weekday()]
+    key = str(sched.get(day_abbr, "NIFTY")).strip().upper()
+    if key not in INSTRUMENT_PROFILES:
+        key = "NIFTY"
+    return dict(INSTRUMENT_PROFILES[key])
+
+
+def apply_instrument_config(cfg, ref_date=None, instrument_key=None):
+    """Return a copy of cfg overlaid with the active instrument's feed, lot size, step, and expiry settings."""
+    base = dict(cfg or DEFAULT_CONFIG)
+    if instrument_key and str(instrument_key).strip().upper() in INSTRUMENT_PROFILES:
+        prof = dict(INSTRUMENT_PROFILES[str(instrument_key).strip().upper()])
+    elif ref_date is not None:
+        prof = instrument_for_date(ref_date, base)
+    else:
+        prof = dict(INSTRUMENT_PROFILES["NIFTY"])
+    base["instrument"] = prof["key"]
+    base["instrument_label"] = prof["label"]
+    base["contract_prefix"] = prof["contract_prefix"]
+    base["market"] = prof["exchange"]
+    base["symbol"] = prof["yahoo_symbol"]
+    base["volume_proxy_symbol"] = prof["volume_proxy_symbol"]
+    base["dhan_underlying_scrip"] = prof["dhan_underlying_scrip"]
+    base["dhan_underlying_seg"] = prof["dhan_underlying_seg"]
+    base["strike_step"] = prof["strike_step"]
+    base["lot_size"] = prof["lot_size"]
+    base["expiry_weekday"] = prof["expiry_weekday"]
+    base["expiry_label"] = prof["expiry_label"]
+    base["min_spot_sl"] = prof["min_spot_sl"]
+    if prof["key"] != "NIFTY":
+        base["max_ema5_chase_pts"] = prof["max_ema5_chase_pts"]
+        base["milestone_step_pts"] = prof["milestone_step_pts"]
+        base["trail_lock_pts"] = prof["trail_lock_pts"]
+        base["trail_gap_pts"] = prof["trail_gap_pts"]
+    return base
 
 # Core NIFTY 50 & liquid NSE constituents for scanner/news (.NS Yahoo suffix)
 NIFTY50_SYMBOLS = [
@@ -253,23 +347,24 @@ def adjust_expiry_for_holiday(d):
     return d
 
 
-def next_weekly_expiry(ref_date):
-    """NSE NIFTY 50 weekly expiry is every Tuesday (adjusted to prior trading day on holidays)."""
+def next_weekly_expiry(ref_date, weekday=1):
+    """Weekly expiry for given weekday (default 1=Tue for NIFTY; 3=Thu for SENSEX), holiday-adjusted."""
     if isinstance(ref_date, datetime.datetime):
         ref_date = ref_date.date()
-    # Tuesday is weekday == 1
-    days_ahead = (1 - ref_date.weekday()) % 7
+    target_wd = int(weekday)
+    days_ahead = (target_wd - ref_date.weekday()) % 7
     candidate = adjust_expiry_for_holiday(ref_date + datetime.timedelta(days=days_ahead))
     if candidate < ref_date:
-        next_tue = ref_date + datetime.timedelta(days=days_ahead + 7)
-        candidate = adjust_expiry_for_holiday(next_tue)
+        next_exp = ref_date + datetime.timedelta(days=days_ahead + 7)
+        candidate = adjust_expiry_for_holiday(next_exp)
     return candidate
 
 
-def next_monthly_expiry(ref_date):
-    """NSE NIFTY 50 monthly expiry is the last Tuesday of the month (holiday-adjusted)."""
+def next_monthly_expiry(ref_date, weekday=1):
+    """Monthly expiry for given weekday (last Tue=1 for NIFTY; last Thu=3 for SENSEX), holiday-adjusted."""
     if isinstance(ref_date, datetime.datetime):
         ref_date = ref_date.date()
+    target_wd = int(weekday)
     for month_offset in (0, 1):
         y = ref_date.year + (ref_date.month - 1 + month_offset) // 12
         m = (ref_date.month - 1 + month_offset) % 12 + 1
@@ -277,9 +372,9 @@ def next_monthly_expiry(ref_date):
             last_day = datetime.date(y, 12, 31)
         else:
             last_day = datetime.date(y, m + 1, 1) - datetime.timedelta(days=1)
-        back = (last_day.weekday() - 1) % 7
-        last_tue = last_day - datetime.timedelta(days=back)
-        exp = adjust_expiry_for_holiday(last_tue)
+        back = (last_day.weekday() - target_wd) % 7
+        last_wd = last_day - datetime.timedelta(days=back)
+        exp = adjust_expiry_for_holiday(last_wd)
         if exp >= ref_date:
             return exp
     return ref_date

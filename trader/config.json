@@ -44,5 +44,12 @@
   "allow_short": true,
   "pdt_guard": false,
   "blocked": [],
-  "risk_free_rate": 0.065
+  "risk_free_rate": 0.065,
+  "weekday_instrument_schedule": {
+    "Mon": "NIFTY",
+    "Tue": "NIFTY",
+    "Wed": "SENSEX",
+    "Thu": "SENSEX",
+    "Fri": "NIFTY"
+  }
 }

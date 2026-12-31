@@ -152,10 +152,14 @@ def load_nifty_bundle(
     range_15m="60d",
     range_1h="60d",
     range_1d="6mo",
+    symbol="^NSEI",
+    volume_proxy_symbol="NIFTYBEES.NS",
 ):
-    """Load ^NSEI (5m, 15m, 1h, 1d), NIFTYBEES.NS (5m, 15m), and ^INDIAVIX."""
+    """Load index bars (5m, 15m, 1h, 1d), optional volume proxy ETF, and ^INDIAVIX."""
     if now_utc is None:
         now_utc = utc_now()
+    sym = str(symbol or "^NSEI").strip()
+    vol_sym = str(volume_proxy_symbol).strip() if volume_proxy_symbol else ""
 
     raw = {}
     if offline_path:
@@ -184,26 +188,28 @@ def load_nifty_bundle(
         source_label = f"Offline market bundle ({offline_path})"
         live_status = "OFFLINE / HISTORICAL SNAPSHOT"
     else:
-        raw["nsei_5m"] = fetch_yahoo_chart("^NSEI", rng=range_5m, interval="5m")
+        raw["nsei_5m"] = fetch_yahoo_chart(sym, rng=range_5m, interval="5m")
         SLEEP(PAUSE)
-        raw["nsei_15m"] = fetch_yahoo_chart("^NSEI", rng=range_15m, interval="15m")
+        raw["nsei_15m"] = fetch_yahoo_chart(sym, rng=range_15m, interval="15m")
         SLEEP(PAUSE)
-        raw["nsei_1h"] = fetch_yahoo_chart("^NSEI", rng=range_1h, interval="1h")
+        raw["nsei_1h"] = fetch_yahoo_chart(sym, rng=range_1h, interval="1h")
         SLEEP(PAUSE)
-        raw["nsei_1d"] = fetch_yahoo_chart("^NSEI", rng=range_1d, interval="1d")
+        raw["nsei_1d"] = fetch_yahoo_chart(sym, rng=range_1d, interval="1d")
         SLEEP(PAUSE)
-        try:
-            raw["bees_5m"] = fetch_yahoo_chart("NIFTYBEES.NS", rng="5d", interval="5m")
-            SLEEP(PAUSE)
-            raw["bees_15m"] = fetch_yahoo_chart("NIFTYBEES.NS", rng="5d", interval="15m")
-        except MarketDataError:
-            pass
+        if vol_sym:
+            try:
+                raw["bees_5m"] = fetch_yahoo_chart(vol_sym, rng="5d", interval="5m")
+                SLEEP(PAUSE)
+                raw["bees_15m"] = fetch_yahoo_chart(vol_sym, rng="5d", interval="15m")
+            except MarketDataError:
+                pass
         try:
             raw["vix_1d"] = fetch_yahoo_chart("^INDIAVIX", rng="5d", interval="1d")
         except MarketDataError:
             pass
-        source_label = "Yahoo Finance (^NSEI spot, NIFTYBEES.NS volume proxy, ^INDIAVIX)"
-        live_status = "DELAYED / UNOFFICIAL (Yahoo Finance public endpoint; verify on NSE/broker terminal)"
+        proxy_note = f", {vol_sym} volume proxy" if vol_sym else ""
+        source_label = f"Yahoo Finance ({sym} spot{proxy_note}, ^INDIAVIX)"
+        live_status = "DELAYED / UNOFFICIAL (Yahoo Finance public endpoint; verify on NSE/BSE/broker terminal)"
 
     bars_5m, meta_5m = parse_yahoo_bars(raw.get("nsei_5m"), 300, now_utc=now_utc) if raw.get("nsei_5m") else ([], {})
     bars_15m, _ = parse_yahoo_bars(raw.get("nsei_15m"), 900, now_utc=now_utc) if raw.get("nsei_15m") else ([], {})

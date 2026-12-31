@@ -30,6 +30,7 @@ from indicators import analyze_timeframe_indicators, support_resistance
 from market_data import MarketDataError, load_nifty_bundle
 from whatsapp_notify import send_whatsapp
 from nse_core import (
+    apply_instrument_config,
     atm_strike,
     format_inr,
     load_config,
@@ -102,7 +103,8 @@ def _select_best_strike_and_plan(
             chosen_strike = ranked[0][2]
             chosen_contract = ranked[0][3]
 
-    contract_name = f"NIFTY {_compact_expiry_code(expiry_date)} {chosen_strike} {opt_type}"
+    prefix = str(cfg.get("contract_prefix") or "NIFTY").strip().upper()
+    contract_name = f"{prefix} {_compact_expiry_code(expiry_date)} {chosen_strike} {opt_type}"
 
     if chosen_contract and chosen_contract.get("ltp"):
         ltp = float(chosen_contract["ltp"])
@@ -459,8 +461,9 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
             except ValueError:
                 pass
 
-    weekly_exp = next_weekly_expiry(now_ist.date())
-    monthly_exp = next_monthly_expiry(now_ist.date())
+    exp_wd = int(eff_cfg.get("expiry_weekday", 1))
+    weekly_exp = next_weekly_expiry(now_ist.date(), weekday=exp_wd)
+    monthly_exp = next_monthly_expiry(now_ist.date(), weekday=exp_wd)
     min_rr = float(eff_cfg.get("min_reward_risk", 3.0))
 
     if candidate_dir and rsi5 is not None and not scalp_50:
@@ -504,28 +507,29 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
     if candidate_dir and not blockers:
         atr5 = ind_5m.get("atr14") or 15.0
         lot_size = int(eff_cfg.get("lot_size", 65))
+        min_spot_sl = float(eff_cfg.get("min_spot_sl", 6.0))
         max_loss_trade = float(eff_cfg.get("max_loss_per_trade_inr", 300))
         target_trade = float(eff_cfg.get("target_per_trade_inr") or eff_cfg.get("daily_profit_target_inr", 1000))
         max_spot_sl = round(max_loss_trade / (0.50 * lot_size), 2) if lot_size > 0 else 12.0
         target_spot_pts = round(target_trade / (0.50 * lot_size), 2) if lot_size > 0 else 30.77
         spot_entry = bars_5m[-1]["close"]
         if candidate_dir == "CALL":
-            sl_dist_cand = min(max(atr5 * 1.1, 6.0), max_spot_sl)
+            sl_dist_cand = min(max(atr5 * 1.1, min_spot_sl), max_spot_sl)
             sl_cand = spot_entry - sl_dist_cand
             if smc_5m.get("swing_lows"):
                 sw_low = smc_5m["swing_lows"][-1]["price"] - 2.0
-                if 6.0 <= (spot_entry - sw_low) <= max_spot_sl:
+                if min_spot_sl <= (spot_entry - sw_low) <= max_spot_sl:
                     sl_cand = sw_low
             spot_sl = round(sl_cand, 2)
             spot_risk = round(spot_entry - spot_sl, 2)
             tgt_pts = max(round(spot_risk * min_rr, 2), target_spot_pts)
             spot_target = round(spot_entry + tgt_pts, 2)
         else:
-            sl_dist_cand = min(max(atr5 * 1.1, 6.0), max_spot_sl)
+            sl_dist_cand = min(max(atr5 * 1.1, min_spot_sl), max_spot_sl)
             sl_cand = spot_entry + sl_dist_cand
             if smc_5m.get("swing_highs"):
                 sw_high = smc_5m["swing_highs"][-1]["price"] + 2.0
-                if 6.0 <= (sw_high - spot_entry) <= max_spot_sl:
+                if min_spot_sl <= (sw_high - spot_entry) <= max_spot_sl:
                     sl_cand = sw_high
             spot_sl = round(sl_cand, 2)
             spot_risk = round(spot_sl - spot_entry, 2)
@@ -551,6 +555,8 @@ def evaluate_signal(bundle, oc_data, now_utc, cfg, allow_closed=False):
                 blockers.append(plan["disqualify_reason"])
 
     return {
+        "instrument": eff_cfg.get("instrument", "NIFTY"),
+        "instrument_label": eff_cfg.get("instrument_label", "NIFTY 50"),
         "signal": final_signal,
         "candidate_direction": candidate_dir,
         "blockers": blockers,
@@ -588,19 +594,22 @@ def format_report(res, cfg):
     prov = res["data_provenance"]
     mkt = res["market_status"]
     ds = res["daily_summary"]
+    inst_label = res.get("instrument_label") or cfg.get("instrument_label") or "NIFTY 50"
+    exch_label = cfg.get("market") or "NSE"
+    exp_lbl = cfg.get("expiry_label") or "Tue"
     lines = []
     lines.append("=" * 72)
-    lines.append("NIFTY 50 INTRADAY OPTIONS ANALYSIS (NSE / IST / PAPER-ONLY)")
+    lines.append(f"{inst_label} INTRADAY OPTIONS ANALYSIS ({exch_label} / IST / PAPER-ONLY)")
     lines.append("=" * 72)
     lines.append(f"Data Source       : {prov['source']}")
     lines.append(f"Data Feed Status  : {prov['live_status']}")
     lines.append(f"Quote Timestamp   : {prov['quote_timestamp_ist']} IST")
     lines.append(f"Market Clock      : {mkt['now_ist']} IST ({mkt['weekday']}) - {mkt['reason']}")
     lines.append(
-        f"NIFTY 50 Spot     : {prov['spot_price']} | India VIX: {prov['india_vix'] if prov['india_vix'] is not None else 'UNAVAILABLE'}"
+        f"{inst_label:<18}: {prov['spot_price']} | India VIX: {prov['india_vix'] if prov['india_vix'] is not None else 'UNAVAILABLE'}"
     )
     lines.append(
-        f"Expiries (Tue)    : Weekly {res['expiries']['weekly']} | Monthly {res['expiries']['monthly']} | Lot Size: {cfg['lot_size']}"
+        f"Expiries ({exp_lbl})    : Weekly {res['expiries']['weekly']} | Monthly {res['expiries']['monthly']} | Lot Size: {cfg['lot_size']}"
     )
     lines.append(
         f"Daily Paper Guard : Trades {ds['trades_count']}/{ds['max_trades_per_day']} | "
@@ -742,8 +751,9 @@ def format_whatsapp_signal(res):
     sig = res["signal"]
     icon, opt_label = _ce_pe_badge(sig)
 
+    inst_label = res.get("instrument_label") or "NIFTY 50"
     lines = [
-        f"{icon} *NIFTY 50 — {('BUY ' + opt_label) if tp else 'HOLD (No Trade)'}*",
+        f"{icon} *{inst_label} — {('BUY ' + opt_label) if tp else 'HOLD (No Trade)'}*",
         f"Time: {_fmt_ist_human(mkt['now_ist'])}",
         "",
     ]
@@ -775,12 +785,16 @@ def format_whatsapp_signal(res):
     return "\n".join(lines)
 
 
-def _bt_contract_label(t, lot_step=50):
+def _bt_contract_label(t, lot_step=50, prefix="NIFTY", expiry_weekday=1):
+    if t.get("contract"):
+        d_date = datetime.date.fromisoformat(t["date"])
+        exp = next_weekly_expiry(d_date, weekday=expiry_weekday)
+        return str(t["contract"]), exp.isoformat()
     d_date = datetime.date.fromisoformat(t["date"])
-    exp = next_weekly_expiry(d_date)
+    exp = next_weekly_expiry(d_date, weekday=expiry_weekday)
     strike = atm_strike(t["spot_entry"], lot_step)
     opt = "CE" if t["direction"] == "CALL" else "PE"
-    return f"NIFTY {exp.strftime('%d%b%y').upper()} {strike} {opt}", exp.isoformat()
+    return f"{prefix} {exp.strftime('%d%b%y').upper()} {strike} {opt}", exp.isoformat()
 
 
 def format_whatsapp_bt_entry(t, lot_size=65):
@@ -944,6 +958,13 @@ def _extract_open_contract_ltp(open_t, oc_data):
     parts = str(open_t.get("contract") or "").split()
     if len(parts) < 2:
         return None
+    # Prevent cross-index lookup (e.g. NIFTY open trade vs SENSEX option chain)
+    open_prefix = parts[0].upper()
+    oc_scrip = oc_data.get("underlying_scrip")
+    if oc_scrip == 13 and open_prefix != "NIFTY":
+        return None
+    if oc_scrip == 51 and open_prefix != "SENSEX":
+        return None
     opt_type = parts[-1].upper()
     try:
         strike = int(float(parts[-2]))
@@ -1085,6 +1106,7 @@ def enter_spot_watch(res, now_ist, path=SPOT_WATCH_PATH):
         "entry_time": now_ist.strftime("%Y-%m-%d %H:%M"),
         "direction": res["candidate_direction"],
         "contract": tp.get("contract"),
+        "instrument": res.get("instrument", "NIFTY"),
         "spot_entry": float(tp["spot_entry"]),
         "spot_sl": float(tp["spot_stop_loss"]),
         "spot_target": float(tp["spot_target"]),
@@ -1305,15 +1327,23 @@ def main(argv=None):
 
     if args.cmd == "analyze":
         now_utc = parse_now_ist(args.now) if args.now else utc_now()
-        bundle = load_nifty_bundle(now_utc=now_utc, offline_path=args.offline)
         now_ist = to_ist(now_utc)
-        weekly_exp = next_weekly_expiry(now_ist.date())
+        cfg = apply_instrument_config(cfg, now_ist.date())
+        bundle = load_nifty_bundle(
+            now_utc=now_utc,
+            offline_path=args.offline,
+            symbol=cfg.get("symbol", "^NSEI"),
+            volume_proxy_symbol=cfg.get("volume_proxy_symbol"),
+        )
+        weekly_exp = next_weekly_expiry(now_ist.date(), weekday=int(cfg.get("expiry_weekday", 1)))
         oc_data = analyze_option_chain(
             bundle["spot_price"],
             target_expiry=weekly_exp,
             option_chain_path=args.option_chain,
             now_ist=now_ist,
             risk_free_rate=float(cfg.get("risk_free_rate", 0.065)),
+            underlying_scrip=int(cfg.get("dhan_underlying_scrip", 13)),
+            underlying_seg=cfg.get("dhan_underlying_seg", "IDX_I"),
         )
         closed_tr, cur_ltp = (None, None)
         milestone_hit = None

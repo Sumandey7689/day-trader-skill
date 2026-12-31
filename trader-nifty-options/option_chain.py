@@ -327,16 +327,20 @@ def _dhan_post(url, payload_dict, client_id, token):
 def _is_dhan_auth_error(err):
     if not isinstance(err, urllib.error.HTTPError):
         return False
-    if err.code in (401, 403):
-        return True
+    body = ""
     try:
         body = err.read().decode("utf-8", errors="replace").lower()
-        return ("808" in body) or ("invalid token" in body) or ("authentication failed" in body)
     except Exception:
+        body = ""
+    # Error 806 means Data API subscription is inactive, not an expired/revoked access token.
+    if ("806" in body) or ("not subscribed" in body):
         return False
+    if err.code in (401, 403):
+        return True
+    return ("808" in body) or ("invalid token" in body) or ("authentication failed" in body)
 
 
-def _try_dhan_option_chain(expiry_str=None):
+def _try_dhan_option_chain(expiry_str=None, underlying_scrip=13, underlying_seg="IDX_I"):
     """Optional sanctioned DhanHQ v2 option chain call if user set env or trader/dhan.json credentials."""
     client_id, token = _get_dhan_credentials()
     if not (client_id and token):
@@ -358,11 +362,11 @@ def _try_dhan_option_chain(expiry_str=None):
 
     try:
         chosen_exp = expiry_str
-        # Fetch live NIFTY expiry list from Dhan so holiday-shifted expiries always match exchange records
+        # Fetch live index expiry list from Dhan so holiday-shifted expiries always match exchange records
         try:
             exp_resp = _post_with_retry(
                 "https://api.dhan.co/v2/optionchain/expirylist",
-                {"UnderlyingScrip": 13, "UnderlyingSeg": "IDX_I"},
+                {"UnderlyingScrip": int(underlying_scrip), "UnderlyingSeg": str(underlying_seg)},
             )
             exp_list = exp_resp.get("data") or []
             if isinstance(exp_list, list) and exp_list:
@@ -375,7 +379,11 @@ def _try_dhan_option_chain(expiry_str=None):
 
         raw = _post_with_retry(
             "https://api.dhan.co/v2/optionchain",
-            {"UnderlyingScrip": 13, "UnderlyingSeg": "IDX_I", "Expiry": chosen_exp},
+            {
+                "UnderlyingScrip": int(underlying_scrip),
+                "UnderlyingSeg": str(underlying_seg),
+                "Expiry": chosen_exp,
+            },
         )
         oc = ((raw.get("data") or {}).get("oc")) or {}
         last_price = (raw.get("data") or {}).get("last_price")
@@ -425,6 +433,8 @@ def analyze_option_chain(
     option_chain_path=None,
     now_ist=None,
     risk_free_rate=0.065,
+    underlying_scrip=13,
+    underlying_seg="IDX_I",
 ):
     """Load and analyze reliable option chain data; never fabricates if unavailable."""
     if now_ist is None:
@@ -439,7 +449,11 @@ def analyze_option_chain(
         cid, tok = _get_dhan_credentials()
         if cid and tok:
             exp_iso = target_expiry.isoformat() if isinstance(target_expiry, datetime.date) else target_expiry
-            dhan = _try_dhan_option_chain(exp_iso)
+            dhan = _try_dhan_option_chain(
+                exp_iso,
+                underlying_scrip=underlying_scrip,
+                underlying_seg=underlying_seg,
+            )
             if dhan and "error" in dhan:
                 notes.append(dhan["error"])
             elif dhan:
@@ -559,5 +573,7 @@ def analyze_option_chain(
         "support_oi": int(max_pe_oi_row["oi"]) if max_pe_oi_row else None,
         "max_pain": max_pain_strike,
         "atm_iv": atm_iv,
+        "underlying_scrip": int(underlying_scrip),
+        "underlying_seg": str(underlying_seg),
         "contracts": contracts,
     }
